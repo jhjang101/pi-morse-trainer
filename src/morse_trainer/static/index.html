@@ -63,9 +63,12 @@
       </div>
       <div id="target" class="target">-</div>
       <div id="morse" class="morse"></div>
+      <div id="keyed-live" class="morse" style="color: var(--accent); min-height: 22px;"></div>
       <div id="feedback" style="margin-top: 8px; font-size: 14px;"></div>
       <div class="row" style="margin-top: 14px;">
-        <button id="btn-start" class="primary">Start Round</button>
+        <button id="btn-session-start" class="primary">Start Session</button>
+        <button id="btn-session-stop">Stop Session</button>
+        <button id="btn-start">Single Round</button>
         <button id="btn-replay">Replay</button>
       </div>
       <form id="submit-form" class="row" style="margin-top: 12px;">
@@ -90,6 +93,13 @@
             <option value="character">character</option>
             <option value="word">word</option>
             <option value="sentence">sentence</option>
+          </select>
+        </label>
+        <label>Keyer Mode
+          <select id="cfg-keyer">
+            <option value="iambic_b">Iambic B</option>
+            <option value="iambic_a">Iambic A</option>
+            <option value="straight">Straight Key</option>
           </select>
         </label>
         <label>WPM <input id="cfg-wpm" type="number" min="5" max="60" /></label>
@@ -128,9 +138,13 @@
 
     function renderState(state) {
       currentState = state || {};
-      $("phase").textContent = currentState.phase || "IDLE";
+      const active = Boolean(currentState.session_active);
+      $("phase").textContent = active ? `${currentState.phase || "IDLE"} · SESSION` : (currentState.phase || "IDLE");
       $("target").textContent = currentState.target || "-";
       $("morse").textContent = currentState.target_morse || "";
+      $("keyed-live").textContent = currentState.keyed_raw ? `Keyed: ${currentState.keyed_raw}` : "";
+      $("btn-session-start").disabled = active;
+      $("btn-session-stop").disabled = !active;
 
       const fb = $("feedback");
       if (currentState.phase === "CORRECT") {
@@ -145,6 +159,7 @@
       }
 
       if (currentState.mode) $("cfg-mode").value = currentState.mode;
+      if (currentState.keyer_mode) $("cfg-keyer").value = currentState.keyer_mode;
       if (currentState.wpm) $("cfg-wpm").value = currentState.wpm;
       if (currentState.farnsworth_wpm) $("cfg-fwpm").value = currentState.farnsworth_wpm;
       if (currentState.tone_hz) $("cfg-tone").value = currentState.tone_hz;
@@ -195,6 +210,18 @@
       await refreshLists();
     }
 
+    $("btn-session-start").addEventListener("click", async () => {
+      const res = await fetch("/api/session/start", { method: "POST" });
+      const data = await res.json();
+      renderState(data.state);
+    });
+
+    $("btn-session-stop").addEventListener("click", async () => {
+      const res = await fetch("/api/session/stop", { method: "POST" });
+      const data = await res.json();
+      renderState(data.state);
+    });
+
     $("btn-start").addEventListener("click", async () => {
       const res = await fetch("/api/round/start", { method: "POST" });
       const data = await res.json();
@@ -226,6 +253,7 @@
       const activeVal = $("cfg-list").value;
       const payload = {
         mode: $("cfg-mode").value,
+        keyer_mode: $("cfg-keyer").value,
         wpm: Number($("cfg-wpm").value),
         farnsworth_wpm: Number($("cfg-fwpm").value),
         tone_hz: Number($("cfg-tone").value),
@@ -271,9 +299,14 @@
         $("ws-status").textContent = "ws: reconnecting";
         setTimeout(connectWs, 1500);
       };
-      ws.onmessage = (ev) => {
+      ws.onmessage = async (ev) => {
         const msg = JSON.parse(ev.data);
         if (msg.state) renderState(msg.state);
+        if (msg.event === "result") {
+          const res = await fetch("/api/state");
+          const data = await res.json();
+          renderStats(data.stats?.overall);
+        }
       };
     }
 

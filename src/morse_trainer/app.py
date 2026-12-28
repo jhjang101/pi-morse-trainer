@@ -20,6 +20,7 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 class SettingsPatch(BaseModel):
     mode: str | None = None
+    keyer_mode: str | None = None
     wpm: int | None = Field(default=None, ge=5, le=60)
     farnsworth_wpm: int | None = Field(default=None, ge=5, le=60)
     tone_hz: int | None = Field(default=None, ge=200, le=1500)
@@ -51,6 +52,7 @@ def create_app(config: TrainerConfig | None = None) -> FastAPI:
         try:
             yield
         finally:
+            await engine.stop_session()
             backends.close()
             db.close()
 
@@ -85,6 +87,16 @@ def create_app(config: TrainerConfig | None = None) -> FastAPI:
                 "paddle": cfg.paddle_backend,
             },
         }
+
+    @app.post("/api/session/start")
+    async def start_session() -> dict[str, Any]:
+        snapshot = await engine.start_session()
+        return {"state": snapshot}
+
+    @app.post("/api/session/stop")
+    async def stop_session() -> dict[str, Any]:
+        snapshot = await engine.stop_session()
+        return {"state": snapshot}
 
     @app.post("/api/round/start")
     async def start_round(replay: bool = False) -> dict[str, Any]:
@@ -138,10 +150,11 @@ def create_app(config: TrainerConfig | None = None) -> FastAPI:
         return {"id": lst.id, "name": lst.name, "mode": lst.mode, "count": len(lst.items)}
 
     @app.delete("/api/lists/{list_id}")
-    def delete_custom_list(list_id: int) -> dict[str, Any]:
+    async def delete_custom_list(list_id: int) -> dict[str, Any]:
         deleted = db.delete_custom_list(list_id)
         if not deleted:
             raise HTTPException(status_code=404, detail="List not found")
+        await engine.clear_active_list_if_matches(list_id)
         return {"deleted": True, "id": list_id}
 
     @app.websocket("/ws")

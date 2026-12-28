@@ -11,11 +11,15 @@ from .config import TrainerConfig
 from .db import DEFAULT_SENTENCE_BANK, DEFAULT_WORD_BANK, Database
 from .morse import decode_morse, encode_morse, koch_pool, normalize_text
 
+VALID_KEYER_MODES = {"iambic_b", "iambic_a", "straight"}
+
 
 @dataclass(slots=True)
 class SessionState:
     phase: str = "IDLE"  # IDLE | PLAYING | LISTENING | CORRECT | INCORRECT
+    session_active: bool = False
     mode: str = "character"
+    keyer_mode: str = "iambic_b"
     target: str = ""
     target_morse: str = ""
     keyed_raw: str = ""
@@ -34,7 +38,9 @@ class SessionState:
     def snapshot(self) -> dict[str, Any]:
         return {
             "phase": self.phase,
+            "session_active": self.session_active,
             "mode": self.mode,
+            "keyer_mode": self.keyer_mode,
             "target": self.target,
             "target_morse": self.target_morse,
             "keyed_raw": self.keyed_raw,
@@ -58,6 +64,7 @@ class ShadowingEngine:
         self.backends = backends
         self._lock = asyncio.Lock()
         self._listen_started_at: float = 0.0
+        self._session_task: asyncio.Task[None] | None = None
         self.state = self._load_initial_state()
 
     def _load_initial_state(self) -> SessionState:
@@ -67,9 +74,13 @@ class ShadowingEngine:
         mode = settings.get("mode", self.config.default_mode)
         if mode not in {"character", "word", "sentence"}:
             mode = "character"
+        keyer_mode = settings.get("keyer_mode", self.config.keyer_mode).lower()
+        if keyer_mode not in VALID_KEYER_MODES:
+            keyer_mode = "iambic_b"
         return SessionState(
             phase="IDLE",
             mode=mode,
+            keyer_mode=keyer_mode,
             wpm=int(settings.get("wpm", self.config.wpm)),
             farnsworth_wpm=int(settings.get("farnsworth_wpm", self.config.farnsworth_wpm)),
             tone_hz=int(settings.get("tone_hz", self.config.tone_hz)),
@@ -87,8 +98,7 @@ class ShadowingEngine:
         if q in self.state.listeners:
             self.state.listeners.remove(q)
 
-    async def _broadcast(self, event: str) -> None:
-        payload = {"event": event, "state": self.state.snapshot()}
+    def _broadcast_nowait(self, payload: dict[str, Any]) -> None:
         dead: list[asyncio.Queue[dict[str, Any]]] = []
         for q in list(self.state.listeners):
             try:
@@ -97,6 +107,9 @@ class ShadowingEngine:
                 dead.append(q)
         for q in dead:
             self.unsubscribe(q)
+
+    async def _broadcast(self, event: str) -> None:
+        self._broadcast_nowait({"event": event, "state": self.state.snapshot()})
 
     def _pick_target(self) -> str:
         if self.state.active_list_id is not None:
@@ -158,8 +171,11 @@ class ShadowingEngine:
 
             raw = keyed_input.strip()
             if is_morse:
-                decoded = decode_morse(raw)
-                keyed_norm = normalize_text(decoded, strict=False)
+                try:
+                    decoded = decode_morse(raw)
+                    keyed_norm = normalize_text(decoded, strict=False)
+                except ValueError:
+                    keyed_norm = ""
             else:
                 keyed_norm = normalize_text(raw, strict=False)
 
@@ -192,6 +208,90 @@ class ShadowingEngine:
             await self._broadcast("result")
             return self.state.snapshot()
 
+    async def start_session(self) -> dict[str, Any]:
+        if self._session_task is not None and not self._session_task.done():
+            return self.state.snapshot()
+        self.state.session_active = True
+        self._session_task = asyncio.create_task(self._run_session())
+        await self._broadcast("session")
+        return self.state.snapshot()
+
+    async def stop_session(self) -> dict[str, Any]:
+        self.state.session_active = False
+        task = self._session_task
+        self._session_task = None
+        if task is not None and not task.done():
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+        self.backends.audio.set_tone(False)
+        if self.state.phase in {"PLAYING", "LISTENING"}:
+            self.state.phase = "IDLE"
+        await self._broadcast("session")
+        return self.state.snapshot()
+
+    async def _run_session(self) -> None:
+        loop = asyncio.get_running_loop()
+        replay = False
+        try:
+            while self.state.session_active:
+                await self.start_round(replay=replay)
+                replay = False
+                if not self.state.session_active:
+                    break
+
+                def _on_progress(raw: str) -> None:
+                    def _apply() -> None:
+                        if self.state.phase == "LISTENING":
+                            self.state.keyed_raw = raw
+                            self._broadcast_nowait({"event": "keying", "state": self.state.snapshot()})
+
+                    if not loop.is_closed():
+                        loop.call_soon_threadsafe(_apply)
+
+                self.backends.paddle.drain()
+                keyed = await self.backends.paddle.wait_for_keying(
+                    timeout_s=30.0,
+                    wpm=self.state.wpm,
+                    mode=self.state.mode,
+                    keyer_mode=self.state.keyer_mode,
+                    tone_hz=self.state.tone_hz,
+                    on_progress=_on_progress,
+                )
+
+                if not self.state.session_active:
+                    break
+                if not keyed:
+                    replay = True
+                    continue
+
+                result = await self.submit_response(keyed, is_morse=True)
+                if result["phase"] == "CORRECT":
+                    replay = False
+                elif result["retry_count"] < result["max_retries"]:
+                    replay = True
+                else:
+                    replay = False
+
+                await asyncio.sleep(max(0, self.config.retry_delay_ms) / 1000.0)
+        except asyncio.CancelledError:
+            pass
+        finally:
+            self.backends.audio.set_tone(False)
+            self.state.session_active = False
+            if self.state.phase in {"PLAYING", "LISTENING"}:
+                self.state.phase = "IDLE"
+            await self._broadcast("session")
+
+    async def clear_active_list_if_matches(self, list_id: int) -> None:
+        async with self._lock:
+            if self.state.active_list_id == list_id:
+                self.state.active_list_id = None
+                self.db.set_setting("active_list_id", "")
+                await self._broadcast("settings")
+
     async def update_settings(self, patch: dict[str, Any]) -> dict[str, Any]:
         async with self._lock:
             if "mode" in patch:
@@ -200,6 +300,13 @@ class ShadowingEngine:
                     raise ValueError("Invalid mode")
                 self.state.mode = mode
                 self.db.set_setting("mode", mode)
+
+            if "keyer_mode" in patch:
+                keyer_mode = str(patch["keyer_mode"]).lower()
+                if keyer_mode not in VALID_KEYER_MODES:
+                    raise ValueError("Invalid keyer_mode")
+                self.state.keyer_mode = keyer_mode
+                self.db.set_setting("keyer_mode", keyer_mode)
 
             if "wpm" in patch:
                 wpm = max(5, min(60, int(patch["wpm"])))

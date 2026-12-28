@@ -108,6 +108,7 @@ class Database:
             "farnsworth_wpm": str(config.farnsworth_wpm),
             "tone_hz": str(config.tone_hz),
             "mode": config.default_mode,
+            "keyer_mode": config.keyer_mode,
             "koch_level": str(config.koch_level),
             "max_retries": str(config.max_retries),
             "active_list_id": "",
