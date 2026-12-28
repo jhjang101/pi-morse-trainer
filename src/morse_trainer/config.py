@@ -23,7 +23,7 @@ class TrainerConfig:
     paddle_backend: str = "mock"
     keyer_mode: str = "iambic_b"
     paddle_gpio_pin: int = 17
-    paddle_dah_gpio_pin: int = 27
+    paddle_dah_gpio_pin: int = 22
     paddle_debounce_ms: int = 15
     oled_i2c_bus: int = 1
     oled_i2c_addr: int = 0x3C
@@ -49,7 +49,7 @@ class TrainerConfig:
             paddle_backend=os.getenv("MORSE_PADDLE_BACKEND", "mock").strip().lower(),
             keyer_mode=os.getenv("MORSE_KEYER_MODE", "iambic_b").strip().lower(),
             paddle_gpio_pin=int(os.getenv("MORSE_PADDLE_GPIO_PIN", "17")),
-            paddle_dah_gpio_pin=int(os.getenv("MORSE_PADDLE_DAH_GPIO_PIN", "27")),
+            paddle_dah_gpio_pin=int(os.getenv("MORSE_PADDLE_DAH_GPIO_PIN", "22")),
             paddle_debounce_ms=int(os.getenv("MORSE_PADDLE_DEBOUNCE_MS", "15")),
             oled_i2c_bus=int(os.getenv("MORSE_OLED_I2C_BUS", "1")),
             oled_i2c_addr=int(os.getenv("MORSE_OLED_I2C_ADDR", "0x3c"), 0),
