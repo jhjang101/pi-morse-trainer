@@ -7,7 +7,7 @@ import math
 import struct
 import subprocess
 import tempfile
-from pathlib import Path
+import time
 
 from .config import TrainerConfig
 from .morse import MORSE_TABLE, farnsworth_timings_ms
@@ -52,7 +52,7 @@ class MockAudioBackend:
 class AlsaAudioBackend:
     def __init__(self, sample_rate: int = 48000, device: str = "default") -> None:
         self.sample_rate = sample_rate
-        self.device = device
+        self.device = device or "default"
 
     def _synthesize_wav(self, text: str, *, wpm: int, farnsworth_wpm: int, tone_hz: int) -> bytes:
         timings = farnsworth_timings_ms(wpm, farnsworth_wpm)
@@ -190,6 +190,78 @@ class MockPaddleBackend:
         pass
 
 
+class GpioStraightKeyBackend:
+    """Single-pin active-low straight key using gpiozero callbacks."""
+
+    def __init__(self, pin: int = 17, debounce_ms: int = 15, dit_threshold_s: float = 0.14) -> None:
+        try:
+            from gpiozero import Button  # type: ignore[import-not-found]
+        except ImportError as exc:
+            raise RuntimeError(
+                "gpiozero is required for MORSE_PADDLE_BACKEND=gpio"
+            ) from exc
+
+        self.pin = pin
+        self.debounce_s = max(debounce_ms, 0) / 1000.0
+        self.dit_threshold_s = dit_threshold_s
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._events: asyncio.Queue[tuple[str, float]] = asyncio.Queue()
+        self._down_at: float | None = None
+        self._button = Button(pin, pull_up=True, bounce_time=self.debounce_s or None)
+        self._button.when_pressed = self._on_press
+        self._button.when_released = self._on_release
+
+    def _push_event(self, kind: str, ts: float) -> None:
+        self._events.put_nowait((kind, ts))
+
+    def _on_press(self) -> None:
+        ts = time.monotonic()
+        if self._loop is not None and not self._loop.is_closed():
+            self._loop.call_soon_threadsafe(self._push_event, "down", ts)
+
+    def _on_release(self) -> None:
+        ts = time.monotonic()
+        if self._loop is not None and not self._loop.is_closed():
+            self._loop.call_soon_threadsafe(self._push_event, "up", ts)
+
+    async def wait_for_keying(self, timeout_s: float = 20.0) -> str:
+        self._loop = asyncio.get_running_loop()
+        deadline = time.monotonic() + timeout_s
+        tokens: list[str] = []
+        last_up: float | None = None
+
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            idle_limit = 1.2 if tokens and self._down_at is None else remaining
+            try:
+                kind, ts = await asyncio.wait_for(self._events.get(), timeout=min(remaining, idle_limit))
+            except TimeoutError:
+                if tokens and self._down_at is None:
+                    break
+                continue
+
+            if kind == "down":
+                if last_up is not None and tokens:
+                    gap = ts - last_up
+                    if gap >= self.dit_threshold_s * 5.0:
+                        tokens.append(" / ")
+                    elif gap >= self.dit_threshold_s * 2.2:
+                        tokens.append(" ")
+                self._down_at = ts
+            elif kind == "up" and self._down_at is not None:
+                dur = ts - self._down_at
+                self._down_at = None
+                tokens.append("." if dur < self.dit_threshold_s else "-")
+                last_up = ts
+
+        return "".join(tokens).strip()
+
+    def close(self) -> None:
+        self._button.close()
+
+
 @dataclass(slots=True)
 class BackendBundle:
     audio: AudioBackend
@@ -205,7 +277,10 @@ class BackendBundle:
 def build_backends(config: TrainerConfig) -> BackendBundle:
     audio_mode = config.audio_backend.lower()
     if audio_mode == "alsa":
-        audio: AudioBackend = AlsaAudioBackend(sample_rate=config.sample_rate)
+        audio: AudioBackend = AlsaAudioBackend(
+            sample_rate=config.sample_rate,
+            device=config.alsa_device,
+        )
     else:
         audio = MockAudioBackend()
 
@@ -215,5 +290,13 @@ def build_backends(config: TrainerConfig) -> BackendBundle:
     else:
         display = MockDisplayBackend()
 
-    paddle: PaddleBackend = MockPaddleBackend()
+    paddle_mode = config.paddle_backend.lower()
+    if paddle_mode == "gpio":
+        paddle: PaddleBackend = GpioStraightKeyBackend(
+            pin=config.paddle_gpio_pin,
+            debounce_ms=config.paddle_debounce_ms,
+        )
+    else:
+        paddle = MockPaddleBackend()
+
     return BackendBundle(audio=audio, display=display, paddle=paddle)

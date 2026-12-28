@@ -18,8 +18,11 @@ class TrainerConfig:
     tone_hz: int = 650
     sample_rate: int = 48000
     audio_backend: str = "mock"
+    alsa_device: str = "default"
     display_backend: str = "mock"
     paddle_backend: str = "mock"
+    paddle_gpio_pin: int = 17
+    paddle_debounce_ms: int = 15
     oled_i2c_bus: int = 1
     oled_i2c_addr: int = 0x3C
     default_mode: str = "character"
@@ -38,9 +41,12 @@ class TrainerConfig:
             farnsworth_wpm=int(os.getenv("MORSE_FARNSWORTH_WPM", "15")),
             tone_hz=int(os.getenv("MORSE_TONE_HZ", "650")),
             sample_rate=int(os.getenv("MORSE_SAMPLE_RATE", "48000")),
-            audio_backend=os.getenv("MORSE_AUDIO_BACKEND", "mock"),
+            audio_backend=os.getenv("MORSE_AUDIO_BACKEND", "mock").strip().lower(),
+            alsa_device=os.getenv("MORSE_ALSA_DEVICE", "default").strip() or "default",
             display_backend=os.getenv("MORSE_DISPLAY_BACKEND", "mock"),
-            paddle_backend=os.getenv("MORSE_PADDLE_BACKEND", "mock"),
+            paddle_backend=os.getenv("MORSE_PADDLE_BACKEND", "mock").strip().lower(),
+            paddle_gpio_pin=int(os.getenv("MORSE_PADDLE_GPIO_PIN", "17")),
+            paddle_debounce_ms=int(os.getenv("MORSE_PADDLE_DEBOUNCE_MS", "15")),
             oled_i2c_bus=int(os.getenv("MORSE_OLED_I2C_BUS", "1")),
             oled_i2c_addr=int(os.getenv("MORSE_OLED_I2C_ADDR", "0x3c"), 0),
             default_mode=os.getenv("MORSE_DEFAULT_MODE", "character"),

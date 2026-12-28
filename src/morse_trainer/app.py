@@ -80,6 +80,7 @@ def create_app(config: TrainerConfig | None = None) -> FastAPI:
             },
             "backends": {
                 "audio": cfg.audio_backend,
+                "alsa_device": cfg.alsa_device,
                 "display": cfg.display_backend,
                 "paddle": cfg.paddle_backend,
             },
@@ -128,7 +129,6 @@ def create_app(config: TrainerConfig | None = None) -> FastAPI:
         mode: str = "word",
         file: UploadFile = File(...),
     ) -> dict[str, Any]:
-
         raw_bytes = await file.read()
         lines = raw_bytes.decode("utf-8", errors="replace").splitlines()
         try:
