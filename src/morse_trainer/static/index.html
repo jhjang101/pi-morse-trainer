@@ -1,0 +1,284 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Morse Shadowing Trainer</title>
+  <style>
+    :root {
+      --bg: #0f1318;
+      --panel: #171d26;
+      --border: #2a3444;
+      --text: #e6edf5;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --ok: #22c55e;
+      --err: #f97316;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 20px;
+    }
+    .wrap { max-width: 920px; margin: 0 auto; display: grid; gap: 16px; }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px;
+    }
+    .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; }
+    label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+    input, select, button {
+      background: #0d1117;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 8px 10px;
+      font-size: 14px;
+    }
+    button { cursor: pointer; font-weight: 600; }
+    button.primary { background: var(--accent); color: #061018; border-color: var(--accent); }
+    .phase { font-size: 13px; letter-spacing: 0.08em; color: var(--accent); font-weight: 700; }
+    .target { font-size: 36px; font-weight: 700; letter-spacing: 0.12em; margin: 6px 0; }
+    .morse { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted); font-size: 18px; }
+    .status-ok { color: var(--ok); }
+    .status-err { color: var(--err); }
+    .stats { display: flex; gap: 20px; font-size: 14px; color: var(--muted); }
+    .stats strong { color: var(--text); }
+    .lists { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; font-size: 13px; }
+    .list-row { display: flex; justify-content: space-between; align-items: center; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card">
+      <div class="row" style="justify-content: space-between;">
+        <span id="phase" class="phase">IDLE</span>
+        <span id="ws-status" style="font-size: 12px; color: var(--muted);">ws: connecting</span>
+      </div>
+      <div id="target" class="target">-</div>
+      <div id="morse" class="morse"></div>
+      <div id="feedback" style="margin-top: 8px; font-size: 14px;"></div>
+      <div class="row" style="margin-top: 14px;">
+        <button id="btn-start" class="primary">Start Round</button>
+        <button id="btn-replay">Replay</button>
+      </div>
+      <form id="submit-form" class="row" style="margin-top: 12px;">
+        <input id="keyed-input" type="text" placeholder="Type shadowed A-Z/0-9 or .- / -..." style="flex: 1; min-width: 220px;" />
+        <label style="flex-direction: row; align-items: center; gap: 6px; margin: 0;">
+          <input id="is-morse" type="checkbox" /> Morse tokens
+        </label>
+        <button type="submit">Submit</button>
+      </form>
+      <div class="stats" style="margin-top: 12px;">
+        <div>Total: <strong id="st-total">0</strong></div>
+        <div>Accuracy: <strong id="st-acc">0%</strong></div>
+        <div>Avg Latency: <strong id="st-lat">0 ms</strong></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3 style="margin: 0 0 10px 0; font-size: 15px;">Settings</h3>
+      <div class="grid">
+        <label>Mode
+          <select id="cfg-mode">
+            <option value="character">character</option>
+            <option value="word">word</option>
+            <option value="sentence">sentence</option>
+          </select>
+        </label>
+        <label>WPM <input id="cfg-wpm" type="number" min="5" max="60" /></label>
+        <label>Farnsworth WPM <input id="cfg-fwpm" type="number" min="5" max="60" /></label>
+        <label>Tone Hz <input id="cfg-tone" type="number" min="200" max="1500" /></label>
+        <label>Koch Level <input id="cfg-koch" type="number" min="2" max="38" /></label>
+        <label>Max Retries <input id="cfg-retries" type="number" min="1" max="10" /></label>
+        <label>Active List
+          <select id="cfg-list"><option value="">Built-in default</option></select>
+        </label>
+      </div>
+      <div class="row" style="margin-top: 12px;">
+        <button id="btn-save-cfg">Save Settings</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3 style="margin: 0 0 10px 0; font-size: 15px;">Custom .txt Word/Sentence Lists</h3>
+      <form id="upload-form" class="row">
+        <input id="list-name" type="text" placeholder="List name" required />
+        <select id="list-mode">
+          <option value="character">character</option>
+          <option value="word" selected>word</option>
+          <option value="sentence">sentence</option>
+        </select>
+        <input id="list-file" type="file" accept=".txt,text/plain" required />
+        <button type="submit">Upload .txt</button>
+      </form>
+      <div id="lists-container" class="lists"></div>
+    </div>
+  </div>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+    let currentState = {};
+
+    function renderState(state) {
+      currentState = state || {};
+      $("phase").textContent = currentState.phase || "IDLE";
+      $("target").textContent = currentState.target || "-";
+      $("morse").textContent = currentState.target_morse || "";
+
+      const fb = $("feedback");
+      if (currentState.phase === "CORRECT") {
+        fb.className = "status-ok";
+        fb.textContent = `Match: "${currentState.keyed_text}" (${currentState.last_latency_ms} ms)`;
+      } else if (currentState.phase === "INCORRECT") {
+        fb.className = "status-err";
+        fb.textContent = `Keyed "${currentState.keyed_text || "-"}" vs "${currentState.target}" (retry ${currentState.retry_count}/${currentState.max_retries})`;
+      } else {
+        fb.className = "";
+        fb.textContent = "";
+      }
+
+      if (currentState.mode) $("cfg-mode").value = currentState.mode;
+      if (currentState.wpm) $("cfg-wpm").value = currentState.wpm;
+      if (currentState.farnsworth_wpm) $("cfg-fwpm").value = currentState.farnsworth_wpm;
+      if (currentState.tone_hz) $("cfg-tone").value = currentState.tone_hz;
+      if (currentState.koch_level) $("cfg-koch").value = currentState.koch_level;
+      if (currentState.max_retries) $("cfg-retries").value = currentState.max_retries;
+      $("cfg-list").value = currentState.active_list_id ? String(currentState.active_list_id) : "";
+    }
+
+    function renderStats(stats) {
+      if (!stats) return;
+      $("st-total").textContent = stats.total ?? 0;
+      $("st-acc").textContent = `${stats.accuracy_pct ?? 0}%`;
+      $("st-lat").textContent = `${stats.avg_latency_ms ?? 0} ms`;
+    }
+
+    async function refreshLists() {
+      const res = await fetch("/api/lists");
+      const data = await res.json();
+      const lists = data.lists || [];
+      const sel = $("cfg-list");
+      const prev = currentState.active_list_id ? String(currentState.active_list_id) : "";
+      sel.innerHTML = `<option value="">Built-in default</option>` + lists.map(
+        (l) => `<option value="${l.id}">${l.name} (${l.mode}, ${l.count})</option>`
+      ).join("");
+      sel.value = prev;
+
+      const box = $("lists-container");
+      box.innerHTML = lists.length ? lists.map((l) => `
+        <div class="list-row">
+          <span><strong>${l.name}</strong> · ${l.mode} · ${l.count} items</span>
+          <button data-del="${l.id}">Delete</button>
+        </div>
+      `).join("") : `<div style="color: var(--muted);">No custom lists uploaded yet.</div>`;
+
+      box.querySelectorAll("button[data-del]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          await fetch(`/api/lists/${btn.dataset.del}`, { method: "DELETE" });
+          await refreshLists();
+        });
+      });
+    }
+
+    async function refreshAll() {
+      const res = await fetch("/api/state");
+      const data = await res.json();
+      renderState(data.state);
+      renderStats(data.stats?.overall);
+      await refreshLists();
+    }
+
+    $("btn-start").addEventListener("click", async () => {
+      const res = await fetch("/api/round/start", { method: "POST" });
+      const data = await res.json();
+      renderState(data.state);
+    });
+
+    $("btn-replay").addEventListener("click", async () => {
+      const res = await fetch("/api/round/start?replay=true", { method: "POST" });
+      const data = await res.json();
+      renderState(data.state);
+    });
+
+    $("submit-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const keyed = $("keyed-input").value;
+      const is_morse = $("is-morse").checked;
+      const res = await fetch("/api/round/submit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ keyed, is_morse }),
+      });
+      const data = await res.json();
+      renderState(data.state);
+      renderStats(data.stats);
+      $("keyed-input").value = "";
+    });
+
+    $("btn-save-cfg").addEventListener("click", async () => {
+      const activeVal = $("cfg-list").value;
+      const payload = {
+        mode: $("cfg-mode").value,
+        wpm: Number($("cfg-wpm").value),
+        farnsworth_wpm: Number($("cfg-fwpm").value),
+        tone_hz: Number($("cfg-tone").value),
+        koch_level: Number($("cfg-koch").value),
+        max_retries: Number($("cfg-retries").value),
+        active_list_id: activeVal === "" ? null : Number(activeVal),
+      };
+      const res = await fetch("/api/settings", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      renderState(data.state);
+    });
+
+    $("upload-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const file = $("list-file").files[0];
+      if (!file) return;
+      const params = new URLSearchParams({
+        name: $("list-name").value,
+        mode: $("list-mode").value,
+      });
+      const fd = new FormData();
+      fd.append("file", file);
+      const res = await fetch(`/api/lists/upload?${params.toString()}`, {
+        method: "POST",
+        body: fd,
+      });
+      if (res.ok) {
+        $("list-name").value = "";
+        $("list-file").value = "";
+        await refreshLists();
+      }
+    });
+
+    function connectWs() {
+      const proto = location.protocol === "https:" ? "wss" : "ws";
+      const ws = new WebSocket(`${proto}://${location.host}/ws`);
+      ws.onopen = () => { $("ws-status").textContent = "ws: live"; };
+      ws.onclose = () => {
+        $("ws-status").textContent = "ws: reconnecting";
+        setTimeout(connectWs, 1500);
+      };
+      ws.onmessage = (ev) => {
+        const msg = JSON.parse(ev.data);
+        if (msg.state) renderState(msg.state);
+      };
+    }
+
+    refreshAll();
+    connectWs();
+  </script>
+</body>
+</html>

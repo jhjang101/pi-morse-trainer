@@ -1,0 +1,242 @@
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any
+import asyncio
+import random
+import time
+
+from .backends import BackendBundle, DisplayFrame
+from .config import TrainerConfig
+from .db import DEFAULT_SENTENCE_BANK, DEFAULT_WORD_BANK, Database
+from .morse import decode_morse, encode_morse, koch_pool, normalize_text
+
+
+@dataclass(slots=True)
+class SessionState:
+    phase: str = "IDLE"  # IDLE | PLAYING | LISTENING | CORRECT | INCORRECT
+    mode: str = "character"
+    target: str = ""
+    target_morse: str = ""
+    keyed_raw: str = ""
+    keyed_text: str = ""
+    retry_count: int = 0
+    max_retries: int = 3
+    wpm: int = 15
+    farnsworth_wpm: int = 15
+    tone_hz: int = 650
+    koch_level: int = 2
+    active_list_id: int | None = None
+    last_latency_ms: int = 0
+    round_id: int = 0
+    listeners: list[asyncio.Queue[dict[str, Any]]] = field(default_factory=list, repr=False)
+
+    def snapshot(self) -> dict[str, Any]:
+        return {
+            "phase": self.phase,
+            "mode": self.mode,
+            "target": self.target,
+            "target_morse": self.target_morse,
+            "keyed_raw": self.keyed_raw,
+            "keyed_text": self.keyed_text,
+            "retry_count": self.retry_count,
+            "max_retries": self.max_retries,
+            "wpm": self.wpm,
+            "farnsworth_wpm": self.farnsworth_wpm,
+            "tone_hz": self.tone_hz,
+            "koch_level": self.koch_level,
+            "active_list_id": self.active_list_id,
+            "last_latency_ms": self.last_latency_ms,
+            "round_id": self.round_id,
+        }
+
+
+class ShadowingEngine:
+    def __init__(self, config: TrainerConfig, db: Database, backends: BackendBundle) -> None:
+        self.config = config
+        self.db = db
+        self.backends = backends
+        self._lock = asyncio.Lock()
+        self._listen_started_at: float = 0.0
+        self.state = self._load_initial_state()
+
+    def _load_initial_state(self) -> SessionState:
+        settings = self.db.get_settings()
+        list_id_raw = settings.get("active_list_id", "")
+        active_list_id = int(list_id_raw) if list_id_raw.isdigit() else None
+        mode = settings.get("mode", self.config.default_mode)
+        if mode not in {"character", "word", "sentence"}:
+            mode = "character"
+        return SessionState(
+            phase="IDLE",
+            mode=mode,
+            wpm=int(settings.get("wpm", self.config.wpm)),
+            farnsworth_wpm=int(settings.get("farnsworth_wpm", self.config.farnsworth_wpm)),
+            tone_hz=int(settings.get("tone_hz", self.config.tone_hz)),
+            koch_level=int(settings.get("koch_level", self.config.koch_level)),
+            max_retries=int(settings.get("max_retries", self.config.max_retries)),
+            active_list_id=active_list_id,
+        )
+
+    def subscribe(self) -> asyncio.Queue[dict[str, Any]]:
+        q: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=32)
+        self.state.listeners.append(q)
+        return q
+
+    def unsubscribe(self, q: asyncio.Queue[dict[str, Any]]) -> None:
+        if q in self.state.listeners:
+            self.state.listeners.remove(q)
+
+    async def _broadcast(self, event: str) -> None:
+        payload = {"event": event, "state": self.state.snapshot()}
+        dead: list[asyncio.Queue[dict[str, Any]]] = []
+        for q in list(self.state.listeners):
+            try:
+                q.put_nowait(payload)
+            except asyncio.QueueFull:
+                dead.append(q)
+        for q in dead:
+            self.unsubscribe(q)
+
+    def _pick_target(self) -> str:
+        if self.state.active_list_id is not None:
+            custom = self.db.get_custom_list(self.state.active_list_id)
+            if custom and custom.items:
+                return random.choice(custom.items)
+
+        if self.state.mode == "character":
+            pool = koch_pool(self.state.koch_level)
+            return random.choice(pool)
+        if self.state.mode == "word":
+            return random.choice(DEFAULT_WORD_BANK)
+        return random.choice(DEFAULT_SENTENCE_BANK)
+
+    def _update_display(self, line1: str, line2: str, line3: str = "", line4: str = "") -> None:
+        self.backends.display.show(DisplayFrame(line1=line1, line2=line2, line3=line3, line4=line4))
+
+    async def start_round(self, *, replay: bool = False) -> dict[str, Any]:
+        async with self._lock:
+            if not replay or not self.state.target:
+                target = normalize_text(self._pick_target(), strict=True)
+                self.state.target = target
+                self.state.target_morse = encode_morse(target)
+                self.state.retry_count = 0
+                self.state.round_id += 1
+
+            self.state.keyed_raw = ""
+            self.state.keyed_text = ""
+            self.state.phase = "PLAYING"
+            self._update_display(
+                f"PLAY {self.state.mode.upper()}",
+                self.state.target,
+                self.state.target_morse[:21],
+                f"WPM {self.state.wpm}",
+            )
+            await self._broadcast("phase")
+
+            await self.backends.audio.play_morse(
+                self.state.target,
+                wpm=self.state.wpm,
+                farnsworth_wpm=self.state.farnsworth_wpm,
+                tone_hz=self.state.tone_hz,
+            )
+
+            self.state.phase = "LISTENING"
+            self._listen_started_at = time.monotonic()
+            self._update_display("SHADOW NOW", f"RETRY {self.state.retry_count}/{self.state.max_retries}")
+            await self._broadcast("phase")
+            return self.state.snapshot()
+
+    async def submit_response(self, keyed_input: str, *, is_morse: bool = False) -> dict[str, Any]:
+        async with self._lock:
+            if not self.state.target:
+                return self.state.snapshot()
+
+            latency_ms = 0
+            if self._listen_started_at > 0:
+                latency_ms = int((time.monotonic() - self._listen_started_at) * 1000)
+
+            raw = keyed_input.strip()
+            if is_morse:
+                decoded = decode_morse(raw)
+                keyed_norm = normalize_text(decoded, strict=False)
+            else:
+                keyed_norm = normalize_text(raw, strict=False)
+
+            expected = self.state.target
+            is_correct = keyed_norm == expected
+
+            self.state.keyed_raw = raw
+            self.state.keyed_text = keyed_norm
+            self.state.last_latency_ms = latency_ms
+            self.state.phase = "CORRECT" if is_correct else "INCORRECT"
+
+            if not is_correct:
+                self.state.retry_count += 1
+
+            self.db.log_attempt(
+                mode=self.state.mode,
+                target=expected,
+                keyed=keyed_norm,
+                correct=is_correct,
+                retry_count=self.state.retry_count,
+                latency_ms=latency_ms,
+            )
+
+            self._update_display(
+                "OK" if is_correct else "RETRY",
+                f"TGT {expected}",
+                f"KEY {keyed_norm or '-'}",
+                f"{latency_ms}ms",
+            )
+            await self._broadcast("result")
+            return self.state.snapshot()
+
+    async def update_settings(self, patch: dict[str, Any]) -> dict[str, Any]:
+        async with self._lock:
+            if "mode" in patch:
+                mode = str(patch["mode"]).lower()
+                if mode not in {"character", "word", "sentence"}:
+                    raise ValueError("Invalid mode")
+                self.state.mode = mode
+                self.db.set_setting("mode", mode)
+
+            if "wpm" in patch:
+                wpm = max(5, min(60, int(patch["wpm"])))
+                self.state.wpm = wpm
+                self.db.set_setting("wpm", str(wpm))
+
+            if "farnsworth_wpm" in patch:
+                fwpm = max(5, min(60, int(patch["farnsworth_wpm"])))
+                self.state.farnsworth_wpm = fwpm
+                self.db.set_setting("farnsworth_wpm", str(fwpm))
+
+            if "tone_hz" in patch:
+                tone = max(200, min(1500, int(patch["tone_hz"])))
+                self.state.tone_hz = tone
+                self.db.set_setting("tone_hz", str(tone))
+
+            if "koch_level" in patch:
+                level = max(2, min(len(koch_pool(99)), int(patch["koch_level"])))
+                self.state.koch_level = level
+                self.db.set_setting("koch_level", str(level))
+
+            if "max_retries" in patch:
+                retries = max(1, min(10, int(patch["max_retries"])))
+                self.state.max_retries = retries
+                self.db.set_setting("max_retries", str(retries))
+
+            if "active_list_id" in patch:
+                val = patch["active_list_id"]
+                if val in (None, "", "none"):
+                    self.state.active_list_id = None
+                    self.db.set_setting("active_list_id", "")
+                else:
+                    list_id = int(val)
+                    if self.db.get_custom_list(list_id) is None:
+                        raise ValueError("Custom list not found")
+                    self.state.active_list_id = list_id
+                    self.db.set_setting("active_list_id", str(list_id))
+
+            await self._broadcast("settings")
+            return self.state.snapshot()
