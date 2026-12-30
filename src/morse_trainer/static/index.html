@@ -136,6 +136,18 @@
     const $ = (id) => document.getElementById(id);
     let currentState = {};
 
+    function syncModeLock() {
+      const sel = $("cfg-list");
+      const opt = sel.options[sel.selectedIndex];
+      const listMode = opt?.dataset?.mode;
+      if (listMode) {
+        $("cfg-mode").value = listMode;
+        $("cfg-mode").disabled = true;
+      } else {
+        $("cfg-mode").disabled = false;
+      }
+    }
+
     function renderState(state) {
       currentState = state || {};
       const active = Boolean(currentState.session_active);
@@ -166,6 +178,7 @@
       if (currentState.koch_level) $("cfg-koch").value = currentState.koch_level;
       if (currentState.max_retries) $("cfg-retries").value = currentState.max_retries;
       $("cfg-list").value = currentState.active_list_id ? String(currentState.active_list_id) : "";
+      syncModeLock();
     }
 
     function renderStats(stats) {
@@ -182,9 +195,10 @@
       const sel = $("cfg-list");
       const prev = currentState.active_list_id ? String(currentState.active_list_id) : "";
       sel.innerHTML = `<option value="">Built-in default</option>` + lists.map(
-        (l) => `<option value="${l.id}">${l.name} (${l.mode}, ${l.count})</option>`
+        (l) => `<option value="${l.id}" data-mode="${l.mode}">${l.name} (${l.mode}, ${l.count})</option>`
       ).join("");
       sel.value = prev;
+      syncModeLock();
 
       const box = $("lists-container");
       box.innerHTML = lists.length ? lists.map((l) => `
@@ -269,6 +283,8 @@
       const data = await res.json();
       renderState(data.state);
     });
+
+    $("cfg-list").addEventListener("change", syncModeLock);
 
     $("upload-form").addEventListener("submit", async (e) => {
       e.preventDefault();

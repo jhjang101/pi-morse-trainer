@@ -111,6 +111,8 @@ def create_app(config: TrainerConfig | None = None) -> FastAPI:
     @app.patch("/api/settings")
     async def patch_settings(patch: SettingsPatch) -> dict[str, Any]:
         payload = patch.model_dump(exclude_none=True)
+        if "active_list_id" in patch.model_fields_set and patch.active_list_id is None:
+            payload["active_list_id"] = None
         try:
             snapshot = await engine.update_settings(payload)
         except ValueError as exc:

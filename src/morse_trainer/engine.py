@@ -74,6 +74,12 @@ class ShadowingEngine:
         mode = settings.get("mode", self.config.default_mode)
         if mode not in {"character", "word", "sentence"}:
             mode = "character"
+        if active_list_id is not None:
+            custom = self.db.get_custom_list(active_list_id)
+            if custom is not None:
+                mode = custom.mode
+            else:
+                active_list_id = None
         keyer_mode = settings.get("keyer_mode", self.config.keyer_mode).lower()
         if keyer_mode not in VALID_KEYER_MODES:
             keyer_mode = "iambic_b"
@@ -351,10 +357,17 @@ class ShadowingEngine:
                     self.db.set_setting("active_list_id", "")
                 else:
                     list_id = int(val)
-                    if self.db.get_custom_list(list_id) is None:
+                    custom = self.db.get_custom_list(list_id)
+                    if custom is None:
                         raise ValueError("Custom list not found")
                     self.state.active_list_id = list_id
                     self.db.set_setting("active_list_id", str(list_id))
+
+            if self.state.active_list_id is not None:
+                active_list = self.db.get_custom_list(self.state.active_list_id)
+                if active_list is not None:
+                    self.state.mode = active_list.mode
+                    self.db.set_setting("mode", active_list.mode)
 
             await self._broadcast("settings")
             return self.state.snapshot()
