@@ -360,15 +360,15 @@ class Ssd1309DisplayBackend:
         line2_font = self._font_md if len(frame.line2) > 14 else self._font_lg
         with canvas(self._device) as draw:
             # draw.fontmode = "L"
-            draw.text((0, 0), frame.line1, fill="white", font=self._font_md)
-            draw.text((0, 14), frame.line2, fill="white", font=line2_font)
+            draw.text((0, 0), frame.line1, fill="white", font=self._font_lg)
+            draw.text((0, 20), frame.line2, fill="white", font=self._font_md)
             if frame.line3:
                 if self._is_morse_line(frame.line3):
                     self._draw_morse(draw, frame.line3, y=38)
                 else:
                     draw.text((0, 34), frame.line3, fill="white", font=self._font_md)
             if frame.line4:
-                draw.text((0, 51), frame.line4, fill="white", font=self._font_sm)
+                draw.text((0, 51), frame.line4, fill="white", font=self._font_md)
 
     def clear(self) -> None:
         self._device.clear()
