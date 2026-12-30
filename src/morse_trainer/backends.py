@@ -329,20 +329,20 @@ class Ssd1309DisplayBackend:
         for ch in text:
             if ch == ".":
                 if segments and segments[-1][1]:
-                    segments.append((3, False))
+                    segments.append((1, False))
                 segments.append((1, True))
             elif ch == "-":
                 if segments and segments[-1][1]:
-                    segments.append((3, False))
+                    segments.append((1, False))
                 segments.append((3, True))
             elif ch == "/":
                 if segments and not segments[-1][1]:
-                    segments[-1] = (10, False)
+                    segments[-1] = (6, False)
                 elif segments:
-                    segments.append((10, False))
+                    segments.append((6, False))
             elif ch == " ":
                 if segments and segments[-1][1]:
-                    segments.append((6, False))
+                    segments.append((3, False))
         return segments
 
     def _draw_morse(self, draw, text: str, y: int) -> None:
