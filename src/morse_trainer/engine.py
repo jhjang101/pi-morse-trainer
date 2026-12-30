@@ -4,9 +4,10 @@ from dataclasses import dataclass, field
 from typing import Any
 import asyncio
 import random
+import threading
 import time
 
-from .backends import BackendBundle, DisplayFrame
+from .backends import SESSION_TOGGLE_TOKEN, BackendBundle, DisplayFrame
 from .config import TrainerConfig
 from .db import DEFAULT_SENTENCE_BANK, DEFAULT_WORD_BANK, Database
 from .morse import decode_morse, encode_morse, koch_pool, normalize_text
@@ -20,6 +21,7 @@ class SessionState:
     session_active: bool = False
     mode: str = "character"
     keyer_mode: str = "iambic_b"
+    show_morse_hint: bool = True
     target: str = ""
     target_morse: str = ""
     keyed_raw: str = ""
@@ -41,6 +43,7 @@ class SessionState:
             "session_active": self.session_active,
             "mode": self.mode,
             "keyer_mode": self.keyer_mode,
+            "show_morse_hint": self.show_morse_hint,
             "target": self.target,
             "target_morse": self.target_morse,
             "keyed_raw": self.keyed_raw,
@@ -65,6 +68,8 @@ class ShadowingEngine:
         self._lock = asyncio.Lock()
         self._listen_started_at: float = 0.0
         self._session_task: asyncio.Task[None] | None = None
+        self._idle_watch_task: asyncio.Task[None] | None = None
+        self._shutting_down = False
         self.state = self._load_initial_state()
 
     def _load_initial_state(self) -> SessionState:
@@ -83,10 +88,13 @@ class ShadowingEngine:
         keyer_mode = settings.get("keyer_mode", self.config.keyer_mode).lower()
         if keyer_mode not in VALID_KEYER_MODES:
             keyer_mode = "iambic_b"
+        hint_raw = settings.get("show_morse_hint", "1" if self.config.show_morse_hint else "0").strip().lower()
+        show_morse_hint = hint_raw not in {"0", "false", "no", "off"}
         return SessionState(
             phase="IDLE",
             mode=mode,
             keyer_mode=keyer_mode,
+            show_morse_hint=show_morse_hint,
             wpm=int(settings.get("wpm", self.config.wpm)),
             farnsworth_wpm=int(settings.get("farnsworth_wpm", self.config.farnsworth_wpm)),
             tone_hz=int(settings.get("tone_hz", self.config.tone_hz)),
@@ -94,6 +102,49 @@ class ShadowingEngine:
             max_retries=int(settings.get("max_retries", self.config.max_retries)),
             active_list_id=active_list_id,
         )
+
+    async def start(self) -> None:
+        self._shutting_down = False
+        self._show_idle_display()
+        self._ensure_idle_watcher()
+
+    async def stop(self) -> None:
+        self._shutting_down = True
+        await self._stop_idle_watcher()
+        await self.stop_session()
+
+    def _ensure_idle_watcher(self) -> None:
+        if self._shutting_down or self.state.session_active:
+            return
+        if self._idle_watch_task is not None and not self._idle_watch_task.done():
+            return
+        self._idle_watch_task = asyncio.create_task(self._watch_idle_loop())
+
+    async def _stop_idle_watcher(self) -> None:
+        task = self._idle_watch_task
+        self._idle_watch_task = None
+        if task is not None and task is not asyncio.current_task() and not task.done():
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+
+    async def _watch_idle_loop(self) -> None:
+        try:
+            while not self._shutting_down and not self.state.session_active:
+                triggered = await self.backends.paddle.wait_for_toggle(
+                    hold_s=2.0,
+                    keyer_mode=self.state.keyer_mode,
+                )
+                if triggered and not self._shutting_down and not self.state.session_active:
+                    await self.start_session()
+                    return
+        except asyncio.CancelledError:
+            pass
+        finally:
+            if self._idle_watch_task is asyncio.current_task():
+                self._idle_watch_task = None
 
     def subscribe(self) -> asyncio.Queue[dict[str, Any]]:
         q: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=32)
@@ -130,10 +181,32 @@ class ShadowingEngine:
             return random.choice(DEFAULT_WORD_BANK)
         return random.choice(DEFAULT_SENTENCE_BANK)
 
-    def _update_display(self, line1: str, line2: str, line3: str = "", line4: str = "") -> None:
-        self.backends.display.show(DisplayFrame(line1=line1, line2=line2, line3=line3, line4=line4))
+    def _update_display(
+        self,
+        line1: str,
+        line2: str,
+        line3: str = "",
+        line4: str = "",
+        *,
+        morse_target: str = "",
+    ) -> None:
+        self.backends.display.show(
+            DisplayFrame(line1=line1, line2=line2, line3=line3, line4=line4, morse_target=morse_target)
+        )
 
-    async def start_round(self, *, replay: bool = False) -> dict[str, Any]:
+    def _show_idle_display(self) -> None:
+        self._update_display("IDLE", f"Mode: {self.state.mode}", "", f"WPM {self.state.wpm}")
+
+    def _show_listening_display(self, raw: str = "") -> None:
+        self._update_display(
+            "SHADOW NOW",
+            self.state.target,
+            raw,
+            f"RETRY {self.state.retry_count}/{self.state.max_retries}",
+            morse_target=self.state.target_morse if self.state.show_morse_hint else "",
+        )
+
+    async def _prepare_round(self, *, replay: bool = False) -> None:
         async with self._lock:
             if not replay or not self.state.target:
                 target = normalize_text(self._pick_target(), strict=True)
@@ -153,21 +226,18 @@ class ShadowingEngine:
             )
             await self._broadcast("phase")
 
-            await self.backends.audio.play_morse(
-                self.state.target,
-                wpm=self.state.wpm,
-                farnsworth_wpm=self.state.farnsworth_wpm,
-                tone_hz=self.state.tone_hz,
-            )
-
+    async def start_round(self, *, replay: bool = False) -> dict[str, Any]:
+        await self._prepare_round(replay=replay)
+        await self.backends.audio.play_morse(
+            self.state.target,
+            wpm=self.state.wpm,
+            farnsworth_wpm=self.state.farnsworth_wpm,
+            tone_hz=self.state.tone_hz,
+        )
+        async with self._lock:
             self.state.phase = "LISTENING"
             self._listen_started_at = time.monotonic()
-            self._update_display(
-                "SHADOW NOW",
-                self.state.target,
-                "",
-                f"RETRY {self.state.retry_count}/{self.state.max_retries}",
-            )
+            self._show_listening_display("")
             await self._broadcast("phase")
             return self.state.snapshot()
 
@@ -213,7 +283,7 @@ class ShadowingEngine:
             self._update_display(
                 "OK" if is_correct else "RETRY",
                 f"Target: {expected}",
-                f"Keyed:  {keyed_norm or '-'}",
+                f"Keyed: {keyed_norm or '-'}",
                 "",
             )
             await self._broadcast("result")
@@ -222,6 +292,7 @@ class ShadowingEngine:
     async def start_session(self) -> dict[str, Any]:
         if self._session_task is not None and not self._session_task.done():
             return self.state.snapshot()
+        await self._stop_idle_watcher()
         self.state.session_active = True
         self._session_task = asyncio.create_task(self._run_session())
         await self._broadcast("session")
@@ -240,7 +311,9 @@ class ShadowingEngine:
         self.backends.audio.set_tone(False)
         if self.state.phase in {"PLAYING", "LISTENING"}:
             self.state.phase = "IDLE"
+        self._show_idle_display()
         await self._broadcast("session")
+        self._ensure_idle_watcher()
         return self.state.snapshot()
 
     async def _run_session(self) -> None:
@@ -248,37 +321,84 @@ class ShadowingEngine:
         replay = False
         try:
             while self.state.session_active:
-                await self.start_round(replay=replay)
+                await self.backends.paddle.wait_for_release(keyer_mode=self.state.keyer_mode)
+                if not self.state.session_active:
+                    break
+
+                await self._prepare_round(replay=replay)
                 replay = False
                 if not self.state.session_active:
                     break
 
+                stop_play = threading.Event()
+
+                def _enter_listening(raw: str = "") -> None:
+                    self.state.phase = "LISTENING"
+                    self._listen_started_at = time.monotonic()
+                    self.state.keyed_raw = raw
+                    self._show_listening_display(raw)
+                    self._broadcast_nowait({"event": "phase", "state": self.state.snapshot()})
+
                 def _on_progress(raw: str) -> None:
                     def _apply() -> None:
-                        if self.state.phase == "LISTENING":
+                        if not self.state.session_active:
+                            return
+                        if self.state.phase == "PLAYING":
+                            _enter_listening(raw)
+                        elif self.state.phase == "LISTENING":
                             self.state.keyed_raw = raw
-                            self._update_display(
-                                "SHADOW NOW",
-                                self.state.target,
-                                raw,
-                                f"RETRY {self.state.retry_count}/{self.state.max_retries}",
-                            )
+                            self._show_listening_display(raw)
                             self._broadcast_nowait({"event": "keying", "state": self.state.snapshot()})
 
                     if not loop.is_closed():
                         loop.call_soon_threadsafe(_apply)
 
-                self.backends.paddle.drain()
-                keyed = await self.backends.paddle.wait_for_keying(
-                    timeout_s=30.0,
-                    wpm=self.state.wpm,
-                    mode=self.state.mode,
-                    keyer_mode=self.state.keyer_mode,
-                    tone_hz=self.state.tone_hz,
-                    on_progress=_on_progress,
+                play_task = asyncio.create_task(
+                    self.backends.audio.play_morse(
+                        self.state.target,
+                        wpm=self.state.wpm,
+                        farnsworth_wpm=self.state.farnsworth_wpm,
+                        tone_hz=self.state.tone_hz,
+                        stop_event=stop_play,
+                    )
                 )
 
+                def _on_play_done(t: asyncio.Task[None]) -> None:
+                    if (
+                        not t.cancelled()
+                        and not stop_play.is_set()
+                        and self.state.session_active
+                        and self.state.phase == "PLAYING"
+                    ):
+                        _enter_listening("")
+
+                play_task.add_done_callback(_on_play_done)
+
+                self.backends.paddle.drain()
+                try:
+                    keyed = await self.backends.paddle.wait_for_keying(
+                        timeout_s=30.0,
+                        wpm=self.state.wpm,
+                        mode=self.state.mode,
+                        keyer_mode=self.state.keyer_mode,
+                        tone_hz=self.state.tone_hz,
+                        on_progress=_on_progress,
+                        stop_play_event=stop_play,
+                        hold_toggle_s=2.0,
+                    )
+                finally:
+                    stop_play.set()
+                    if not play_task.done():
+                        play_task.cancel()
+                    try:
+                        await play_task
+                    except asyncio.CancelledError:
+                        pass
+
                 if not self.state.session_active:
+                    break
+                if keyed == SESSION_TOGGLE_TOKEN:
+                    await self.backends.paddle.wait_for_release(keyer_mode=self.state.keyer_mode)
                     break
                 if not keyed:
                     replay = True
@@ -300,7 +420,11 @@ class ShadowingEngine:
             self.state.session_active = False
             if self.state.phase in {"PLAYING", "LISTENING"}:
                 self.state.phase = "IDLE"
+            self._show_idle_display()
             await self._broadcast("session")
+            if self._session_task is asyncio.current_task():
+                self._session_task = None
+            self._ensure_idle_watcher()
 
     async def clear_active_list_if_matches(self, list_id: int) -> None:
         async with self._lock:
@@ -310,6 +434,7 @@ class ShadowingEngine:
                 await self._broadcast("settings")
 
     async def update_settings(self, patch: dict[str, Any]) -> dict[str, Any]:
+        keyer_mode_changed = False
         async with self._lock:
             if "mode" in patch:
                 mode = str(patch["mode"]).lower()
@@ -322,8 +447,14 @@ class ShadowingEngine:
                 keyer_mode = str(patch["keyer_mode"]).lower()
                 if keyer_mode not in VALID_KEYER_MODES:
                     raise ValueError("Invalid keyer_mode")
+                keyer_mode_changed = keyer_mode != self.state.keyer_mode
                 self.state.keyer_mode = keyer_mode
                 self.db.set_setting("keyer_mode", keyer_mode)
+
+            if "show_morse_hint" in patch:
+                show_hint = bool(patch["show_morse_hint"])
+                self.state.show_morse_hint = show_hint
+                self.db.set_setting("show_morse_hint", "1" if show_hint else "0")
 
             if "wpm" in patch:
                 wpm = max(5, min(60, int(patch["wpm"])))
@@ -370,4 +501,9 @@ class ShadowingEngine:
                     self.db.set_setting("mode", active_list.mode)
 
             await self._broadcast("settings")
-            return self.state.snapshot()
+
+        if keyer_mode_changed and not self.state.session_active:
+            await self._stop_idle_watcher()
+            self._ensure_idle_watcher()
+
+        return self.state.snapshot()

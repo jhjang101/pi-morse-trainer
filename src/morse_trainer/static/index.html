@@ -110,6 +110,9 @@
         <label>Active List
           <select id="cfg-list"><option value="">Built-in default</option></select>
         </label>
+        <label style="flex-direction: row; align-items: center; gap: 6px; padding-top: 18px;">
+          <input id="cfg-hint" type="checkbox" /> Show Morse Hint
+        </label>
       </div>
       <div class="row" style="margin-top: 12px;">
         <button id="btn-save-cfg">Save Settings</button>
@@ -179,6 +182,9 @@
       if (currentState.max_retries) $("cfg-retries").value = currentState.max_retries;
       $("cfg-list").value = currentState.active_list_id ? String(currentState.active_list_id) : "";
       syncModeLock();
+      if (typeof currentState.show_morse_hint === "boolean") {
+        $("cfg-hint").checked = currentState.show_morse_hint;
+      }
     }
 
     function renderStats(stats) {
@@ -268,6 +274,7 @@
       const payload = {
         mode: $("cfg-mode").value,
         keyer_mode: $("cfg-keyer").value,
+        show_morse_hint: $("cfg-hint").checked,
         wpm: Number($("cfg-wpm").value),
         farnsworth_wpm: Number($("cfg-fwpm").value),
         tone_hz: Number($("cfg-tone").value),

@@ -14,16 +14,28 @@ from .config import TrainerConfig
 from .morse import MORSE_TABLE, farnsworth_timings_ms
 
 
+SESSION_TOGGLE_TOKEN = "__TOGGLE_SESSION__"
+
+
 @dataclass(slots=True)
 class DisplayFrame:
     line1: str
     line2: str
     line3: str = ""
     line4: str = ""
+    morse_target: str = ""
 
 
 class AudioBackend(Protocol):
-    async def play_morse(self, text: str, *, wpm: int, farnsworth_wpm: int, tone_hz: int) -> None: ...
+    async def play_morse(
+        self,
+        text: str,
+        *,
+        wpm: int,
+        farnsworth_wpm: int,
+        tone_hz: int,
+        stop_event: threading.Event | None = None,
+    ) -> None: ...
     def set_tone(self, active: bool, *, tone_hz: int | None = None) -> None: ...
     def close(self) -> None: ...
 
@@ -44,7 +56,11 @@ class PaddleBackend(Protocol):
         keyer_mode: str = "iambic_b",
         tone_hz: int = 650,
         on_progress: Callable[[str], None] | None = None,
+        stop_play_event: threading.Event | None = None,
+        hold_toggle_s: float = 2.0,
     ) -> str: ...
+    async def wait_for_toggle(self, hold_s: float = 2.0, *, keyer_mode: str = "iambic_b") -> bool: ...
+    async def wait_for_release(self, *, keyer_mode: str = "iambic_b") -> None: ...
     def drain(self) -> None: ...
     def close(self) -> None: ...
 
@@ -54,7 +70,15 @@ class MockAudioBackend:
         self.played: list[tuple[str, int, int, int]] = []
         self.tone_active: bool = False
 
-    async def play_morse(self, text: str, *, wpm: int, farnsworth_wpm: int, tone_hz: int) -> None:
+    async def play_morse(
+        self,
+        text: str,
+        *,
+        wpm: int,
+        farnsworth_wpm: int,
+        tone_hz: int,
+        stop_event: threading.Event | None = None,
+    ) -> None:
         self.played.append((text, wpm, farnsworth_wpm, tone_hz))
         await asyncio.sleep(0)
 
@@ -141,7 +165,17 @@ class AlsaAudioBackend:
         )
         return bytes(header + pcm)
 
-    async def play_morse(self, text: str, *, wpm: int, farnsworth_wpm: int, tone_hz: int) -> None:
+    async def play_morse(
+        self,
+        text: str,
+        *,
+        wpm: int,
+        farnsworth_wpm: int,
+        tone_hz: int,
+        stop_event: threading.Event | None = None,
+    ) -> None:
+        if stop_event is not None and stop_event.is_set():
+            return
         wav_bytes = self._synthesize_wav(text, wpm=wpm, farnsworth_wpm=farnsworth_wpm, tone_hz=tone_hz)
         with tempfile.NamedTemporaryFile(suffix=".wav", delete=True) as tmp:
             tmp.write(wav_bytes)
@@ -232,7 +266,15 @@ class SoundDeviceAudioBackend:
             self._tone_hz = tone_hz
         self._target_amp = 1.0 if active else 0.0
 
-    async def play_morse(self, text: str, *, wpm: int, farnsworth_wpm: int, tone_hz: int) -> None:
+    async def play_morse(
+        self,
+        text: str,
+        *,
+        wpm: int,
+        farnsworth_wpm: int,
+        tone_hz: int,
+        stop_event: threading.Event | None = None,
+    ) -> None:
         timings = farnsworth_timings_ms(wpm, farnsworth_wpm)
         dit_s = timings["dit"] / 1000.0
         dah_s = timings["dah"] / 1000.0
@@ -240,14 +282,21 @@ class SoundDeviceAudioBackend:
         char_s = timings["char_gap"] / 1000.0
         word_s = timings["word_gap"] / 1000.0
 
+        def stopped() -> bool:
+            return stop_event is not None and stop_event.is_set()
+
         deadline = time.monotonic()
 
-        async def wait_for(duration_s: float) -> None:
+        async def wait_for(duration_s: float) -> bool:
             nonlocal deadline
             deadline += duration_s
-            remaining = deadline - time.monotonic()
-            if remaining > 0:
-                await asyncio.sleep(remaining)
+            while True:
+                if stopped():
+                    return False
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return True
+                await asyncio.sleep(min(remaining, 0.015))
 
         words = [w for w in text.upper().split(" ") if w]
         try:
@@ -257,17 +306,26 @@ class SoundDeviceAudioBackend:
                     if not code:
                         continue
                     for ei, elem in enumerate(code):
+                        if stopped():
+                            return
                         self.set_tone(True, tone_hz=tone_hz)
-                        await wait_for(dit_s if elem == "." else dah_s)
+                        if not await wait_for(dit_s if elem == "." else dah_s):
+                            return
+                        if stopped():
+                            return
                         self.set_tone(False)
                         if ei + 1 < len(code):
-                            await wait_for(intra_s)
+                            if not await wait_for(intra_s):
+                                return
                     if ci + 1 < len(word):
-                        await wait_for(char_s)
+                        if not await wait_for(char_s):
+                            return
                 if wi + 1 < len(words):
-                    await wait_for(word_s)
+                    if not await wait_for(word_s):
+                        return
         finally:
-            self.set_tone(False)
+            if not stopped():
+                self.set_tone(False)
 
     def close(self) -> None:
         self.set_tone(False)
@@ -314,9 +372,7 @@ class Ssd1309DisplayBackend:
 
         serial = i2c(port=bus, address=addr)
         self._device = ssd1309(serial, width=128, height=64)
-        self._font_sm = ImageFont.load_default(size=9)
-        self._font_md = ImageFont.load_default(size=10)
-        self._font_lg = ImageFont.load_default(size=12)
+        self._font = ImageFont.load_default(size=10)
 
     @staticmethod
     def _is_morse_line(text: str) -> bool:
@@ -357,18 +413,18 @@ class Ssd1309DisplayBackend:
     def show(self, frame: DisplayFrame) -> None:
         from luma.core.render import canvas  # type: ignore[import-not-found]
 
-        line2_font = self._font_md if len(frame.line2) > 14 else self._font_lg
         with canvas(self._device) as draw:
-            # draw.fontmode = "L"
-            draw.text((0, 0), frame.line1, fill="white", font=self._font_lg)
-            draw.text((0, 20), frame.line2, fill="white", font=self._font_md)
+            draw.text((0, 0), frame.line1, fill="white", font=self._font)
+            draw.text((0, 14), frame.line2, fill="white", font=self._font)
+            if frame.morse_target:
+                self._draw_morse(draw, frame.morse_target, y=30)
             if frame.line3:
                 if self._is_morse_line(frame.line3):
                     self._draw_morse(draw, frame.line3, y=38)
                 else:
-                    draw.text((0, 34), frame.line3, fill="white", font=self._font_md)
+                    draw.text((0, 34), frame.line3, fill="white", font=self._font)
             if frame.line4:
-                draw.text((0, 51), frame.line4, fill="white", font=self._font_md)
+                draw.text((0, 51), frame.line4, fill="white", font=self._font)
 
     def clear(self) -> None:
         self._device.clear()
@@ -389,6 +445,13 @@ class MockPaddleBackend:
     def drain(self) -> None:
         pass
 
+    async def wait_for_release(self, *, keyer_mode: str = "iambic_b") -> None:
+        await asyncio.sleep(0)
+
+    async def wait_for_toggle(self, hold_s: float = 2.0, *, keyer_mode: str = "iambic_b") -> bool:
+        await asyncio.sleep(0.2)
+        return False
+
     async def wait_for_keying(
         self,
         timeout_s: float = 20.0,
@@ -398,9 +461,13 @@ class MockPaddleBackend:
         keyer_mode: str = "iambic_b",
         tone_hz: int = 650,
         on_progress: Callable[[str], None] | None = None,
+        stop_play_event: threading.Event | None = None,
+        hold_toggle_s: float = 2.0,
     ) -> str:
         if self._queue:
             item = self._queue.pop(0)
+            if stop_play_event is not None:
+                stop_play_event.set()
             if on_progress is not None:
                 on_progress(item)
             await asyncio.sleep(0)
@@ -445,7 +512,7 @@ class GpioKeyerBackend:
         self,
         *,
         dit_pin: int = 17,
-        dah_pin: int = 27,
+        dah_pin: int = 22,
         debounce_ms: int = 15,
         audio: AudioBackend,
     ) -> None:
@@ -464,6 +531,38 @@ class GpioKeyerBackend:
     def drain(self) -> None:
         pass
 
+    def _poll_release(self, stop_event: threading.Event, *, keyer_mode: str) -> None:
+        is_straight = keyer_mode == "straight"
+        while not stop_event.is_set():
+            dit_raw = bool(self._dit_dev.is_active)
+            dah_raw = False if is_straight else bool(self._dah_dev.is_active)
+            if not dit_raw and not dah_raw:
+                return
+            time.sleep(0.01)
+
+    def _poll_toggle(self, stop_event: threading.Event, *, hold_s: float, keyer_mode: str) -> bool:
+        if keyer_mode == "straight":
+            while not stop_event.is_set():
+                time.sleep(0.1)
+            return False
+
+        both_held_since: float | None = None
+        while not stop_event.is_set():
+            now = time.monotonic()
+            if bool(self._dit_dev.is_active) and bool(self._dah_dev.is_active):
+                if both_held_since is None:
+                    both_held_since = now
+                elif (now - both_held_since) >= hold_s:
+                    while not stop_event.is_set():
+                        if not bool(self._dit_dev.is_active) and not bool(self._dah_dev.is_active):
+                            return True
+                        time.sleep(0.01)
+                    return False
+            else:
+                both_held_since = None
+            time.sleep(0.02)
+        return False
+
     def _poll_keying(
         self,
         stop_event: threading.Event,
@@ -474,6 +573,8 @@ class GpioKeyerBackend:
         keyer_mode: str,
         tone_hz: int,
         on_progress: Callable[[str], None] | None,
+        stop_play_event: threading.Event | None,
+        hold_toggle_s: float,
     ) -> str:
         dit_s = 1.2 / max(5, wpm)
         dah_s = 3.0 * dit_s
@@ -491,16 +592,8 @@ class GpioKeyerBackend:
 
         is_straight = keyer_mode == "straight"
         deadline = time.monotonic() + timeout_s
-
-        # Wait until paddles are released before accepting new keying.
-        while not stop_event.is_set() and time.monotonic() < deadline:
-            dit_raw = bool(self._dit_dev.is_active)
-            dah_raw = False if is_straight else bool(self._dah_dev.is_active)
-            if not dit_raw and not dah_raw:
-                break
-            time.sleep(0.002)
-
         now = time.monotonic()
+
         dit_db = _DebouncedInput(self.debounce_s)
         dah_db = _DebouncedInput(self.debounce_s)
         dit_db.reset(False, now)
@@ -508,6 +601,11 @@ class GpioKeyerBackend:
 
         tokens: list[str] = []
         last_up: float | None = None
+        both_held_since: float | None = None
+
+        def interrupt_playback() -> None:
+            if stop_play_event is not None and not stop_play_event.is_set():
+                stop_play_event.set()
 
         def append_gap(ts: float) -> None:
             if tokens and mode != "character" and last_up is not None:
@@ -532,6 +630,7 @@ class GpioKeyerBackend:
 
                     if down_at is None:
                         if dit_down:
+                            interrupt_playback()
                             append_gap(now)
                             down_at = now
                             self._audio.set_tone(True, tone_hz=tone_hz)
@@ -561,8 +660,19 @@ class GpioKeyerBackend:
                     dit_down = dit_db.update(bool(self._dit_dev.is_active), now)
                     dah_down = dah_db.update(bool(self._dah_dev.is_active), now)
 
+                    if dit_down and dah_down:
+                        if both_held_since is None:
+                            both_held_since = now
+                        elif (now - both_held_since) >= hold_toggle_s:
+                            interrupt_playback()
+                            self._audio.set_tone(False)
+                            return SESSION_TOGGLE_TOKEN
+                    else:
+                        both_held_since = None
+
                     if state == "IDLE":
                         if dit_down or dah_down:
+                            interrupt_playback()
                             append_gap(now)
                             current = "." if dit_down else "-"
                             opp_seen = False
@@ -617,6 +727,34 @@ class GpioKeyerBackend:
 
         return "".join(tokens).strip()
 
+    async def wait_for_release(self, *, keyer_mode: str = "iambic_b") -> None:
+        stop_event = threading.Event()
+        task = asyncio.create_task(asyncio.to_thread(self._poll_release, stop_event, keyer_mode=keyer_mode))
+        try:
+            await task
+        except asyncio.CancelledError:
+            stop_event.set()
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                pass
+            raise
+
+    async def wait_for_toggle(self, hold_s: float = 2.0, *, keyer_mode: str = "iambic_b") -> bool:
+        stop_event = threading.Event()
+        task = asyncio.create_task(
+            asyncio.to_thread(self._poll_toggle, stop_event, hold_s=hold_s, keyer_mode=keyer_mode)
+        )
+        try:
+            return await task
+        except asyncio.CancelledError:
+            stop_event.set()
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                pass
+            raise
+
     async def wait_for_keying(
         self,
         timeout_s: float = 20.0,
@@ -626,6 +764,8 @@ class GpioKeyerBackend:
         keyer_mode: str = "iambic_b",
         tone_hz: int = 650,
         on_progress: Callable[[str], None] | None = None,
+        stop_play_event: threading.Event | None = None,
+        hold_toggle_s: float = 2.0,
     ) -> str:
         stop_event = threading.Event()
         task = asyncio.create_task(
@@ -638,6 +778,8 @@ class GpioKeyerBackend:
                 keyer_mode=keyer_mode,
                 tone_hz=tone_hz,
                 on_progress=on_progress,
+                stop_play_event=stop_play_event,
+                hold_toggle_s=hold_toggle_s,
             )
         )
         try:
@@ -645,7 +787,10 @@ class GpioKeyerBackend:
         except asyncio.CancelledError:
             stop_event.set()
             self._audio.set_tone(False)
-            await asyncio.shield(task)
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                pass
             raise
 
     def close(self) -> None:

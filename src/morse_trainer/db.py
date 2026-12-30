@@ -109,6 +109,7 @@ class Database:
             "tone_hz": str(config.tone_hz),
             "mode": config.default_mode,
             "keyer_mode": config.keyer_mode,
+            "show_morse_hint": "1" if config.show_morse_hint else "0",
             "koch_level": str(config.koch_level),
             "max_retries": str(config.max_retries),
             "active_list_id": "",

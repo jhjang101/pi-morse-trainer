@@ -21,6 +21,7 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 class SettingsPatch(BaseModel):
     mode: str | None = None
     keyer_mode: str | None = None
+    show_morse_hint: bool | None = None
     wpm: int | None = Field(default=None, ge=5, le=60)
     farnsworth_wpm: int | None = Field(default=None, ge=5, le=60)
     tone_hz: int | None = Field(default=None, ge=200, le=1500)
@@ -49,10 +50,11 @@ def create_app(config: TrainerConfig | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
+        await engine.start()
         try:
             yield
         finally:
-            await engine.stop_session()
+            await engine.stop()
             backends.close()
             db.close()
 

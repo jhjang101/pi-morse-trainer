@@ -32,6 +32,7 @@ class TrainerConfig:
     max_retries: int = 3
     retry_delay_ms: int = 1500
     allowed_charset: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 "
+    show_morse_hint: bool = True
 
     @classmethod
     def from_env(cls) -> TrainerConfig:
@@ -57,4 +58,5 @@ class TrainerConfig:
             koch_level=int(os.getenv("MORSE_KOCH_LEVEL", "2")),
             max_retries=int(os.getenv("MORSE_MAX_RETRIES", "3")),
             retry_delay_ms=int(os.getenv("MORSE_RETRY_DELAY_MS", "1500")),
+            show_morse_hint=os.getenv("MORSE_SHOW_MORSE_HINT", "1").strip().lower() not in {"0", "false", "no", "off"},
         )
