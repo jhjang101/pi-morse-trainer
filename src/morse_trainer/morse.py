@@ -39,6 +39,22 @@ MORSE_TABLE: dict[str, str] = {
     "7": "--...",
     "8": "---..",
     "9": "----.",
+    ".": ".-.-.-",
+    ",": "--..--",
+    "?": "..--..",
+    "/": "-..-.",
+    "'": ".----.",
+    "!": "-.-.--",
+    "-": "-....-",
+    "(": "-.--.",
+    ")": "-.--.-",
+    "&": ".-...",
+    ":": "---...",
+    ";": "-.-.-.",
+    "=": "-...-",
+    "+": ".-.-.",
+    '"': ".-..-.",
+    "@": ".--.-.",
 }
 
 REVERSE_MORSE_TABLE: dict[str, str] = {code: ch for ch, code in MORSE_TABLE.items()}
@@ -46,7 +62,6 @@ REVERSE_MORSE_TABLE: dict[str, str] = {code: ch for ch, code in MORSE_TABLE.item
 KOCH_ORDER: str = "KMRSUAPTLOWI.NJEF0Y,VG5/Q9ZH38B?427C1D6X"
 
 _WHITESPACE_RE = re.compile(r"\s+")
-_ALLOWED_RE = re.compile(r"^[A-Z0-9 ]*$")
 
 
 def koch_pool(level: int) -> list[str]:
@@ -57,8 +72,8 @@ def koch_pool(level: int) -> list[str]:
 
 def normalize_text(text: str, *, strict: bool = False) -> str:
     upper = _WHITESPACE_RE.sub(" ", text.strip().upper())
-    if strict and not _ALLOWED_RE.match(upper):
-        raise ValueError("Only A-Z, 0-9, and spaces are allowed in v1")
+    if strict and not all(ch in MORSE_TABLE or ch == " " for ch in upper):
+        raise ValueError("Unsupported character in text")
     filtered = "".join(ch if ch in MORSE_TABLE or ch == " " else " " for ch in upper)
     return _WHITESPACE_RE.sub(" ", filtered).strip()
 

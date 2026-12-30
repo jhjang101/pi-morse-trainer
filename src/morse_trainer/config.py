@@ -31,7 +31,7 @@ class TrainerConfig:
     koch_level: int = 2
     max_retries: int = 3
     retry_delay_ms: int = 1500
-    allowed_charset: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 "
+    allowed_charset: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.,?/'!-()&:;=\"+@ "
     show_morse_hint: bool = True
 
     @classmethod

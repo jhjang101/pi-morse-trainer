@@ -195,7 +195,7 @@ class ShadowingEngine:
         )
 
     def _show_idle_display(self) -> None:
-        self._update_display("IDLE", f"Mode: {self.state.mode}", "", f"WPM {self.state.wpm}")
+        self._update_display("IDLE", f"Mode: {self.state.mode}", "Hold both 2s", f"WPM {self.state.wpm}")
 
     def _show_listening_display(self, raw: str = "") -> None:
         self._update_display(

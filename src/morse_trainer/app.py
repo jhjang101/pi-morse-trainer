@@ -25,7 +25,7 @@ class SettingsPatch(BaseModel):
     wpm: int | None = Field(default=None, ge=5, le=60)
     farnsworth_wpm: int | None = Field(default=None, ge=5, le=60)
     tone_hz: int | None = Field(default=None, ge=200, le=1500)
-    koch_level: int | None = Field(default=None, ge=2, le=38)
+    koch_level: int | None = Field(default=None, ge=2, le=40)
     max_retries: int | None = Field(default=None, ge=1, le=10)
     active_list_id: int | str | None = None
 
