@@ -30,7 +30,7 @@ class TrainerConfig:
     default_mode: str = "character"
     koch_level: int = 2
     max_retries: int = 3
-    retry_delay_ms: int = 600
+    retry_delay_ms: int = 1500
     allowed_charset: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 "
 
     @classmethod
@@ -56,5 +56,5 @@ class TrainerConfig:
             default_mode=os.getenv("MORSE_DEFAULT_MODE", "character"),
             koch_level=int(os.getenv("MORSE_KOCH_LEVEL", "2")),
             max_retries=int(os.getenv("MORSE_MAX_RETRIES", "3")),
-            retry_delay_ms=int(os.getenv("MORSE_RETRY_DELAY_MS", "600")),
+            retry_delay_ms=int(os.getenv("MORSE_RETRY_DELAY_MS", "1500")),
         )

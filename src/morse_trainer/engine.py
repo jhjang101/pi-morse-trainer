@@ -142,7 +142,7 @@ class ShadowingEngine:
             self._update_display(
                 f"PLAY {self.state.mode.upper()}",
                 self.state.target,
-                self.state.target_morse[:21],
+                self.state.target_morse,
                 f"WPM {self.state.wpm}",
             )
             await self._broadcast("phase")
@@ -206,9 +206,9 @@ class ShadowingEngine:
 
             self._update_display(
                 "OK" if is_correct else "RETRY",
-                f"TGT {expected}",
-                f"KEY {keyed_norm or '-'}",
-                f"{latency_ms}ms",
+                f"Target: {expected}",
+                f"Keyed:  {keyed_norm or '-'}",
+                "",
             )
             await self._broadcast("result")
             return self.state.snapshot()
@@ -254,7 +254,7 @@ class ShadowingEngine:
                             self._update_display(
                                 "SHADOW NOW",
                                 self.state.target,
-                                raw[-18:],
+                                raw,
                                 f"RETRY {self.state.retry_count}/{self.state.max_retries}",
                             )
                             self._broadcast_nowait({"event": "keying", "state": self.state.snapshot()})

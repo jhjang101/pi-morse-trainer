@@ -314,21 +314,61 @@ class Ssd1309DisplayBackend:
 
         serial = i2c(port=bus, address=addr)
         self._device = ssd1309(serial, width=128, height=64)
-        self._font_sm = ImageFont.load_default(size=11)
-        self._font_md = ImageFont.load_default(size=12)
-        self._font_lg = ImageFont.load_default(size=16)
+        self._font_sm = ImageFont.load_default(size=9)
+        self._font_md = ImageFont.load_default(size=10)
+        self._font_lg = ImageFont.load_default(size=12)
+
+    @staticmethod
+    def _is_morse_line(text: str) -> bool:
+        stripped = text.strip()
+        return bool(stripped) and all(ch in ".- /" for ch in stripped)
+
+    @staticmethod
+    def _morse_segments(text: str) -> list[tuple[int, bool]]:
+        segments: list[tuple[int, bool]] = []
+        for ch in text:
+            if ch == ".":
+                if segments and segments[-1][1]:
+                    segments.append((3, False))
+                segments.append((3, True))
+            elif ch == "-":
+                if segments and segments[-1][1]:
+                    segments.append((3, False))
+                segments.append((9, True))
+            elif ch == "/":
+                if segments and not segments[-1][1]:
+                    segments[-1] = (10, False)
+                elif segments:
+                    segments.append((10, False))
+            elif ch == " ":
+                if segments and segments[-1][1]:
+                    segments.append((6, False))
+        return segments
+
+    def _draw_morse(self, draw, text: str, y: int) -> None:
+        segments = self._morse_segments(text)
+        total_w = sum(width for width, _ in segments)
+        x = 128 - total_w if total_w > 128 else 0
+        for width, is_mark in segments:
+            if is_mark and x + width > 0 and x < 128:
+                draw.rectangle((x, y, x + width - 1, y + 2), fill="white")
+            x += width
 
     def show(self, frame: DisplayFrame) -> None:
         from luma.core.render import canvas  # type: ignore[import-not-found]
 
-        line2_font = self._font_md if len(frame.line2) > 10 else self._font_lg
+        line2_font = self._font_md if len(frame.line2) > 14 else self._font_lg
         with canvas(self._device) as draw:
+            draw.fontmode = "1"
             draw.text((0, 0), frame.line1, fill="white", font=self._font_md)
-            draw.text((0, 15), frame.line2, fill="white", font=line2_font)
+            draw.text((0, 14), frame.line2, fill="white", font=line2_font)
             if frame.line3:
-                draw.text((0, 36), frame.line3, fill="white", font=self._font_md)
+                if self._is_morse_line(frame.line3):
+                    self._draw_morse(draw, frame.line3, y=37)
+                else:
+                    draw.text((0, 34), frame.line3, fill="white", font=self._font_md)
             if frame.line4:
-                draw.text((0, 50), frame.line4, fill="white", font=self._font_sm)
+                draw.text((0, 51), frame.line4, fill="white", font=self._font_sm)
 
     def clear(self) -> None:
         self._device.clear()
