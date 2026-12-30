@@ -359,7 +359,7 @@ class Ssd1309DisplayBackend:
 
         line2_font = self._font_md if len(frame.line2) > 14 else self._font_lg
         with canvas(self._device) as draw:
-            draw.fontmode = "L"
+            # draw.fontmode = "L"
             draw.text((0, 0), frame.line1, fill="white", font=self._font_md)
             draw.text((0, 14), frame.line2, fill="white", font=line2_font)
             if frame.line3:
