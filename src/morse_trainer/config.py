@@ -25,7 +25,7 @@ class TrainerConfig:
     paddle_gpio_pin: int = 17
     paddle_dah_gpio_pin: int = 22
     paddle_debounce_ms: int = 15
-    oled_i2c_bus: int = 1
+    oled_i2c_bus: int = 3
     oled_i2c_addr: int = 0x3C
     default_mode: str = "character"
     koch_level: int = 2
@@ -51,7 +51,7 @@ class TrainerConfig:
             paddle_gpio_pin=int(os.getenv("MORSE_PADDLE_GPIO_PIN", "17")),
             paddle_dah_gpio_pin=int(os.getenv("MORSE_PADDLE_DAH_GPIO_PIN", "22")),
             paddle_debounce_ms=int(os.getenv("MORSE_PADDLE_DEBOUNCE_MS", "15")),
-            oled_i2c_bus=int(os.getenv("MORSE_OLED_I2C_BUS", "1")),
+            oled_i2c_bus=int(os.getenv("MORSE_OLED_I2C_BUS", "3")),
             oled_i2c_addr=int(os.getenv("MORSE_OLED_I2C_ADDR", "0x3c"), 0),
             default_mode=os.getenv("MORSE_DEFAULT_MODE", "character"),
             koch_level=int(os.getenv("MORSE_KOCH_LEVEL", "2")),

@@ -156,7 +156,12 @@ class ShadowingEngine:
 
             self.state.phase = "LISTENING"
             self._listen_started_at = time.monotonic()
-            self._update_display("SHADOW NOW", f"RETRY {self.state.retry_count}/{self.state.max_retries}")
+            self._update_display(
+                "SHADOW NOW",
+                self.state.target,
+                "",
+                f"RETRY {self.state.retry_count}/{self.state.max_retries}",
+            )
             await self._broadcast("phase")
             return self.state.snapshot()
 
@@ -246,6 +251,12 @@ class ShadowingEngine:
                     def _apply() -> None:
                         if self.state.phase == "LISTENING":
                             self.state.keyed_raw = raw
+                            self._update_display(
+                                "SHADOW NOW",
+                                self.state.target,
+                                raw[-18:],
+                                f"RETRY {self.state.retry_count}/{self.state.max_retries}",
+                            )
                             self._broadcast_nowait({"event": "keying", "state": self.state.snapshot()})
 
                     if not loop.is_closed():

@@ -301,6 +301,43 @@ class NoopDisplayBackend:
     def close(self) -> None:
         pass
 
+class Ssd1309DisplayBackend:
+    """128x64 I2C SSD1309 OLED backend using luma.oled."""
+
+    def __init__(self, bus: int = 3, addr: int = 0x3C) -> None:
+        try:
+            from luma.core.interface.serial import i2c  # type: ignore[import-not-found]
+            from luma.oled.device import ssd1309  # type: ignore[import-not-found]
+            from PIL import ImageFont  # type: ignore[import-not-found]
+        except ImportError as exc:
+            raise RuntimeError("luma.oled is required for MORSE_DISPLAY_BACKEND=ssd1309") from exc
+
+        serial = i2c(port=bus, address=addr)
+        self._device = ssd1309(serial, width=128, height=64)
+        self._font_sm = ImageFont.load_default(size=11)
+        self._font_md = ImageFont.load_default(size=12)
+        self._font_lg = ImageFont.load_default(size=16)
+
+    def show(self, frame: DisplayFrame) -> None:
+        from luma.core.render import canvas  # type: ignore[import-not-found]
+
+        line2_font = self._font_md if len(frame.line2) > 10 else self._font_lg
+        with canvas(self._device) as draw:
+            draw.text((0, 0), frame.line1, fill="white", font=self._font_md)
+            draw.text((0, 15), frame.line2, fill="white", font=line2_font)
+            if frame.line3:
+                draw.text((0, 36), frame.line3, fill="white", font=self._font_md)
+            if frame.line4:
+                draw.text((0, 50), frame.line4, fill="white", font=self._font_sm)
+
+    def clear(self) -> None:
+        self._device.clear()
+
+    def close(self) -> None:
+        try:
+            self._device.cleanup()
+        except Exception:
+            pass
 
 class MockPaddleBackend:
     def __init__(self, scripted_inputs: list[str] | None = None) -> None:
@@ -605,8 +642,13 @@ def build_backends(config: TrainerConfig) -> BackendBundle:
         audio = MockAudioBackend()
 
     display_mode = config.display_backend.lower()
-    if display_mode in {"noop", "none", "ssd1309_disabled"}:
-        display: DisplayBackend = NoopDisplayBackend()
+    if display_mode in {"ssd1309", "oled"}:
+        display: DisplayBackend = Ssd1309DisplayBackend(
+            bus=config.oled_i2c_bus,
+            addr=config.oled_i2c_addr,
+        )
+    elif display_mode in {"noop", "none", "ssd1309_disabled"}:
+        display = NoopDisplayBackend()
     else:
         display = MockDisplayBackend()
 

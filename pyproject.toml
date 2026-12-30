@@ -15,6 +15,7 @@ dependencies = [
 pi = [
     "gpiozero>=2.0",
     "lgpio>=0.2.2",
+    "luma-oled>=3.13.0",
 ]
 
 [build-system]
