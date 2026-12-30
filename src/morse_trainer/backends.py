@@ -330,11 +330,11 @@ class Ssd1309DisplayBackend:
             if ch == ".":
                 if segments and segments[-1][1]:
                     segments.append((3, False))
-                segments.append((3, True))
+                segments.append((1, True))
             elif ch == "-":
                 if segments and segments[-1][1]:
                     segments.append((3, False))
-                segments.append((9, True))
+                segments.append((3, True))
             elif ch == "/":
                 if segments and not segments[-1][1]:
                     segments[-1] = (10, False)
@@ -351,7 +351,7 @@ class Ssd1309DisplayBackend:
         x = 128 - total_w if total_w > 128 else 0
         for width, is_mark in segments:
             if is_mark and x + width > 0 and x < 128:
-                draw.rectangle((x, y, x + width - 1, y + 2), fill="white")
+                draw.rectangle((x, y, x + width - 1, y), fill="white")
             x += width
 
     def show(self, frame: DisplayFrame) -> None:
@@ -359,12 +359,12 @@ class Ssd1309DisplayBackend:
 
         line2_font = self._font_md if len(frame.line2) > 14 else self._font_lg
         with canvas(self._device) as draw:
-            draw.fontmode = "1"
+            draw.fontmode = "L"
             draw.text((0, 0), frame.line1, fill="white", font=self._font_md)
             draw.text((0, 14), frame.line2, fill="white", font=line2_font)
             if frame.line3:
                 if self._is_morse_line(frame.line3):
-                    self._draw_morse(draw, frame.line3, y=37)
+                    self._draw_morse(draw, frame.line3, y=38)
                 else:
                     draw.text((0, 34), frame.line3, fill="white", font=self._font_md)
             if frame.line4:
