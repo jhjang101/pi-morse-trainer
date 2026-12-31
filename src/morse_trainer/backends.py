@@ -362,7 +362,7 @@ class NoopDisplayBackend:
 class Ssd1309DisplayBackend:
     """128x64 I2C SSD1309 OLED backend using luma.oled."""
 
-    def __init__(self, bus: int = 3, addr: int = 0x3C) -> None:
+    def __init__(self, bus: int = 1, addr: int = 0x3C) -> None:
         try:
             from luma.core.interface.serial import i2c  # type: ignore[import-not-found]
             from luma.oled.device import ssd1309  # type: ignore[import-not-found]
@@ -512,7 +512,7 @@ class GpioKeyerBackend:
         self,
         *,
         dit_pin: int = 17,
-        dah_pin: int = 22,
+        dah_pin: int = 27,
         debounce_ms: int = 15,
         audio: AudioBackend,
     ) -> None:
