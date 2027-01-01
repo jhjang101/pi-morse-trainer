@@ -58,7 +58,7 @@
   <div class="wrap">
     <div class="card">
       <div class="row" style="justify-content: space-between;">
-        <span id="phase" class="phase">IDLE</span>
+        <span id="phase" class="phase">READY</span>
         <span id="ws-status" style="font-size: 12px; color: var(--muted);">ws: connecting</span>
       </div>
       <div id="target" class="target">-</div>
@@ -154,7 +154,7 @@
     function renderState(state) {
       currentState = state || {};
       const active = Boolean(currentState.session_active);
-      $("phase").textContent = active ? `${currentState.phase || "IDLE"} · SESSION` : (currentState.phase || "IDLE");
+      $("phase").textContent = active ? `${currentState.phase || "READY"} · SESSION` : (currentState.phase || "READY");
       $("target").textContent = currentState.target || "-";
       $("morse").textContent = currentState.target_morse || "";
       $("keyed-live").textContent = currentState.keyed_raw ? `Keyed: ${currentState.keyed_raw}` : "";
