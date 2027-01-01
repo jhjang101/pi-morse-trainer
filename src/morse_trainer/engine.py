@@ -17,7 +17,7 @@ VALID_KEYER_MODES = {"iambic_b", "iambic_a", "straight"}
 
 @dataclass(slots=True)
 class SessionState:
-    phase: str = "IDLE"  # IDLE | PLAYING | LISTENING | CORRECT | INCORRECT
+    phase: str = "READY"  # READY | PLAYING | LISTENING | CORRECT | INCORRECT
     session_active: bool = False
     mode: str = "character"
     keyer_mode: str = "iambic_b"
@@ -69,6 +69,7 @@ class ShadowingEngine:
         self._listen_started_at: float = 0.0
         self._session_task: asyncio.Task[None] | None = None
         self._idle_watch_task: asyncio.Task[None] | None = None
+        self._idle_sleep_task: asyncio.Task[None] | None = None
         self._shutting_down = False
         self.state = self._load_initial_state()
 
@@ -91,7 +92,7 @@ class ShadowingEngine:
         hint_raw = settings.get("show_morse_hint", "1" if self.config.show_morse_hint else "0").strip().lower()
         show_morse_hint = hint_raw not in {"0", "false", "no", "off"}
         return SessionState(
-            phase="IDLE",
+            phase="READY",
             mode=mode,
             keyer_mode=keyer_mode,
             show_morse_hint=show_morse_hint,
@@ -110,6 +111,7 @@ class ShadowingEngine:
 
     async def stop(self) -> None:
         self._shutting_down = True
+        self._cancel_idle_sleep()
         await self._stop_idle_watcher()
         await self.stop_session()
 
@@ -181,6 +183,28 @@ class ShadowingEngine:
             return random.choice(DEFAULT_WORD_BANK)
         return random.choice(DEFAULT_SENTENCE_BANK)
 
+    def _cancel_idle_sleep(self) -> None:
+        task = self._idle_sleep_task
+        self._idle_sleep_task = None
+        if task is not None and not task.done():
+            task.cancel()
+
+    def _schedule_idle_sleep(self) -> None:
+        self._cancel_idle_sleep()
+        timeout_s = self.config.oled_idle_timeout_s
+        if timeout_s <= 0 or self._shutting_down or self.state.session_active:
+            return
+
+        async def _sleep_later() -> None:
+            try:
+                await asyncio.sleep(timeout_s)
+                if not self._shutting_down and not self.state.session_active and self.state.phase == "READY":
+                    self.backends.display.sleep()
+            except asyncio.CancelledError:
+                pass
+
+        self._idle_sleep_task = asyncio.create_task(_sleep_later())
+
     def _update_display(
         self,
         line1: str,
@@ -190,12 +214,14 @@ class ShadowingEngine:
         *,
         morse_target: str = "",
     ) -> None:
+        self._cancel_idle_sleep()
         self.backends.display.show(
             DisplayFrame(line1=line1, line2=line2, line3=line3, line4=line4, morse_target=morse_target)
         )
 
     def _show_idle_display(self) -> None:
-        self._update_display("IDLE", f"Mode: {self.state.mode}", "Hold both 2s", f"WPM {self.state.wpm}")
+        self._update_display("READY", f"Mode: {self.state.mode}", "Hold both 2s to start", f"WPM {self.state.wpm}")
+        self._schedule_idle_sleep()
 
     def _show_listening_display(self, raw: str = "") -> None:
         self._update_display(
@@ -309,8 +335,7 @@ class ShadowingEngine:
             except asyncio.CancelledError:
                 pass
         self.backends.audio.set_tone(False)
-        if self.state.phase in {"PLAYING", "LISTENING"}:
-            self.state.phase = "IDLE"
+        self.state.phase = "READY"
         self._show_idle_display()
         await self._broadcast("session")
         self._ensure_idle_watcher()
@@ -418,8 +443,7 @@ class ShadowingEngine:
         finally:
             self.backends.audio.set_tone(False)
             self.state.session_active = False
-            if self.state.phase in {"PLAYING", "LISTENING"}:
-                self.state.phase = "IDLE"
+            self.state.phase = "READY"
             self._show_idle_display()
             await self._broadcast("session")
             if self._session_task is asyncio.current_task():

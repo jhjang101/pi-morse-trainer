@@ -47,6 +47,8 @@ class TrainerConfig:
     paddle_debounce_ms: int = 15
     oled_i2c_bus: int = 1
     oled_i2c_addr: int = 0x3C
+    oled_contrast: int = 80
+    oled_idle_timeout_s: int = 60
     default_mode: str = "character"
     koch_level: int = 2
     max_retries: int = 3
@@ -77,6 +79,8 @@ class TrainerConfig:
             paddle_debounce_ms=int(os.getenv("MORSE_PADDLE_DEBOUNCE_MS", str(d.paddle_debounce_ms))),
             oled_i2c_bus=int(os.getenv("MORSE_OLED_I2C_BUS", str(d.oled_i2c_bus))),
             oled_i2c_addr=int(os.getenv("MORSE_OLED_I2C_ADDR", hex(d.oled_i2c_addr)), 0),
+            oled_contrast=int(os.getenv("MORSE_OLED_CONTRAST", str(d.oled_contrast))),
+            oled_idle_timeout_s=int(os.getenv("MORSE_OLED_IDLE_TIMEOUT_S", str(d.oled_idle_timeout_s))),
             default_mode=os.getenv("MORSE_DEFAULT_MODE", d.default_mode).strip().lower(),
             koch_level=int(os.getenv("MORSE_KOCH_LEVEL", str(d.koch_level))),
             max_retries=int(os.getenv("MORSE_MAX_RETRIES", str(d.max_retries))),

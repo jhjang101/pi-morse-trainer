@@ -43,6 +43,7 @@ class AudioBackend(Protocol):
 class DisplayBackend(Protocol):
     def show(self, frame: DisplayFrame) -> None: ...
     def clear(self) -> None: ...
+    def sleep(self) -> None: ...
     def close(self) -> None: ...
 
 
@@ -338,12 +339,18 @@ class SoundDeviceAudioBackend:
 class MockDisplayBackend:
     def __init__(self) -> None:
         self.frames: list[DisplayFrame] = []
+        self.sleeping: bool = False
 
     def show(self, frame: DisplayFrame) -> None:
+        self.sleeping = False
         self.frames.append(frame)
 
     def clear(self) -> None:
+        self.sleeping = False
         self.frames.append(DisplayFrame(line1="", line2=""))
+
+    def sleep(self) -> None:
+        self.sleeping = True
 
     def close(self) -> None:
         pass
@@ -356,13 +363,17 @@ class NoopDisplayBackend:
     def clear(self) -> None:
         pass
 
+    def sleep(self) -> None:
+        pass
+
     def close(self) -> None:
         pass
+
 
 class Ssd1309DisplayBackend:
     """128x64 I2C SSD1309 OLED backend using luma.oled."""
 
-    def __init__(self, bus: int = 1, addr: int = 0x3C) -> None:
+    def __init__(self, bus: int = 1, addr: int = 0x3C, contrast: int = 80) -> None:
         try:
             from luma.core.interface.serial import i2c  # type: ignore[import-not-found]
             from luma.oled.device import ssd1309  # type: ignore[import-not-found]
@@ -372,6 +383,8 @@ class Ssd1309DisplayBackend:
 
         serial = i2c(port=bus, address=addr)
         self._device = ssd1309(serial, width=128, height=64)
+        self._device.contrast(max(0, min(255, contrast)))
+        self._sleeping = False
         self._font = ImageFont.load_default(size=10)
 
     @staticmethod
@@ -425,9 +438,21 @@ class Ssd1309DisplayBackend:
                     draw.text((0, 34), frame.line3, fill="white", font=self._font)
             if frame.line4:
                 draw.text((0, 51), frame.line4, fill="white", font=self._font)
+        if self._sleeping:
+            self._device.show()
+            self._sleeping = False
 
     def clear(self) -> None:
         self._device.clear()
+        if self._sleeping:
+            self._device.show()
+            self._sleeping = False
+
+    def sleep(self) -> None:
+        if not self._sleeping:
+            self._device.clear()
+            self._device.hide()
+            self._sleeping = True
 
     def close(self) -> None:
         try:
@@ -831,6 +856,7 @@ def build_backends(config: TrainerConfig) -> BackendBundle:
         display: DisplayBackend = Ssd1309DisplayBackend(
             bus=config.oled_i2c_bus,
             addr=config.oled_i2c_addr,
+            contrast=config.oled_contrast,
         )
     elif display_mode in {"noop", "none", "ssd1309_disabled"}:
         display = NoopDisplayBackend()
