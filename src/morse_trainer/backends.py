@@ -60,7 +60,13 @@ class PaddleBackend(Protocol):
         stop_play_event: threading.Event | None = None,
         hold_toggle_s: float = 2.0,
     ) -> str: ...
-    async def wait_for_toggle(self, hold_s: float = 2.0, *, keyer_mode: str = "iambic_b") -> bool: ...
+    async def wait_for_toggle(
+        self,
+        hold_s: float = 2.0,
+        *,
+        keyer_mode: str = "iambic_b",
+        on_activity: Callable[[], None] | None = None,
+    ) -> bool: ...
     async def wait_for_release(self, *, keyer_mode: str = "iambic_b") -> None: ...
     def drain(self) -> None: ...
     def close(self) -> None: ...
@@ -473,7 +479,13 @@ class MockPaddleBackend:
     async def wait_for_release(self, *, keyer_mode: str = "iambic_b") -> None:
         await asyncio.sleep(0)
 
-    async def wait_for_toggle(self, hold_s: float = 2.0, *, keyer_mode: str = "iambic_b") -> bool:
+    async def wait_for_toggle(
+        self,
+        hold_s: float = 2.0,
+        *,
+        keyer_mode: str = "iambic_b",
+        on_activity: Callable[[], None] | None = None,
+    ) -> bool:
         await asyncio.sleep(0.2)
         return False
 
@@ -565,16 +577,28 @@ class GpioKeyerBackend:
                 return
             time.sleep(0.01)
 
-    def _poll_toggle(self, stop_event: threading.Event, *, hold_s: float, keyer_mode: str) -> bool:
-        if keyer_mode == "straight":
-            while not stop_event.is_set():
-                time.sleep(0.1)
-            return False
-
+    def _poll_toggle(
+        self,
+        stop_event: threading.Event,
+        *,
+        hold_s: float,
+        keyer_mode: str,
+        on_activity: Callable[[], None] | None = None,
+    ) -> bool:
+        is_straight = keyer_mode == "straight"
         both_held_since: float | None = None
+        was_active = False
         while not stop_event.is_set():
             now = time.monotonic()
-            if bool(self._dit_dev.is_active) and bool(self._dah_dev.is_active):
+            dit_raw = bool(self._dit_dev.is_active)
+            dah_raw = False if is_straight else bool(self._dah_dev.is_active)
+            any_active = dit_raw or dah_raw
+
+            if any_active and not was_active and on_activity is not None:
+                on_activity()
+            was_active = any_active
+
+            if not is_straight and dit_raw and dah_raw:
                 if both_held_since is None:
                     both_held_since = now
                 elif (now - both_held_since) >= hold_s:
@@ -765,10 +789,22 @@ class GpioKeyerBackend:
                 pass
             raise
 
-    async def wait_for_toggle(self, hold_s: float = 2.0, *, keyer_mode: str = "iambic_b") -> bool:
+    async def wait_for_toggle(
+        self,
+        hold_s: float = 2.0,
+        *,
+        keyer_mode: str = "iambic_b",
+        on_activity: Callable[[], None] | None = None,
+    ) -> bool:
         stop_event = threading.Event()
         task = asyncio.create_task(
-            asyncio.to_thread(self._poll_toggle, stop_event, hold_s=hold_s, keyer_mode=keyer_mode)
+            asyncio.to_thread(
+                self._poll_toggle,
+                stop_event,
+                hold_s=hold_s,
+                keyer_mode=keyer_mode,
+                on_activity=on_activity,
+            )
         )
         try:
             return await task

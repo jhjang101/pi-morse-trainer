@@ -70,6 +70,7 @@ class ShadowingEngine:
         self._session_task: asyncio.Task[None] | None = None
         self._idle_watch_task: asyncio.Task[None] | None = None
         self._idle_sleep_task: asyncio.Task[None] | None = None
+        self._display_sleeping = False
         self._shutting_down = False
         self.state = self._load_initial_state()
 
@@ -133,11 +134,26 @@ class ShadowingEngine:
                 pass
 
     async def _watch_idle_loop(self) -> None:
+        loop = asyncio.get_running_loop()
+
+        def _on_activity() -> None:
+            def _wake() -> None:
+                if self._shutting_down or self.state.session_active or self.state.phase != "READY":
+                    return
+                if self._display_sleeping:
+                    self._show_idle_display()
+                else:
+                    self._schedule_idle_sleep()
+
+            if not loop.is_closed():
+                loop.call_soon_threadsafe(_wake)
+
         try:
             while not self._shutting_down and not self.state.session_active:
                 triggered = await self.backends.paddle.wait_for_toggle(
                     hold_s=2.0,
                     keyer_mode=self.state.keyer_mode,
+                    on_activity=_on_activity,
                 )
                 if triggered and not self._shutting_down and not self.state.session_active:
                     await self.start_session()
@@ -199,6 +215,7 @@ class ShadowingEngine:
             try:
                 await asyncio.sleep(timeout_s)
                 if not self._shutting_down and not self.state.session_active and self.state.phase == "READY":
+                    self._display_sleeping = True
                     self.backends.display.sleep()
             except asyncio.CancelledError:
                 pass
@@ -215,6 +232,7 @@ class ShadowingEngine:
         morse_target: str = "",
     ) -> None:
         self._cancel_idle_sleep()
+        self._display_sleeping = False
         self.backends.display.show(
             DisplayFrame(line1=line1, line2=line2, line3=line3, line4=line4, morse_target=morse_target)
         )
