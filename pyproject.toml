@@ -1,6 +1,6 @@
 [project]
 name = "pi-morse-trainer"
-version = "0.1.0"
+version = "0.1.1"
 description = "Single-item Morse shadowing trainer with FastAPI, SQLite WAL, and mockable backends"
 requires-python = ">=3.13"
 dependencies = [

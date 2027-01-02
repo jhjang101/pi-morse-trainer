@@ -7,9 +7,9 @@ It displays a target character, word, or sentence on an OLED screen, plays its M
 
 - **Shadowing loop:** Plays a prompt, listens for your keyed response, and scores it automatically (retries on miss, advances on match or after max retries).
 - **Paddle & straight key support:** Choose between Iambic Mode B (default), Iambic Mode A, or Straight Key, with live sidetone as you key.
-- **Hands-free control:** Hold both paddles for 2 seconds to start or stop a session.
+- **Hands-free control:** Wake on tap. Hold both paddles for 2 seconds to start or stop a session.
 - **Barge-in keying:** Start keying before playback finishes without clipping your first dit or dah.
-- **128×64 OLED display:** Shows the prompt, target and live-keyed dits/dahs, and round feedback.
+- **128×64 OLED display:** Shows the prompt, target and live-keyed dits/dahs, round feedback, and sleep mode.
 - **FastAPI WebUI:** Start/stop sessions, practice single rounds, view accuracy stats, adjust speed/tone/keyer settings, and upload custom `.txt` word or sentence lists.
 - **Training modes:** Koch character progression (levels 2–40), built-in word and sentence banks, Farnsworth spacing, and custom uploaded lists.
 - **Supported characters:** `A–Z`, `0–9`, and standard punctuation (`. , ? / ' ! - ( ) & : ; = + " @`).
@@ -133,6 +133,7 @@ sudo systemctl status pi-morse-trainer.service
 
 ### Paddle & Key Controls
 
+- **Wake OLED:** Tab paddle to wake the screen from sleep. 
 - **Start / Stop session:** Hold both paddles together for **2 seconds** and release (Iambic A/B modes).
 - **Barge-in:** Start keying at any time during prompt playback—playback stops immediately without clipping your first dit or dah.
 - **Auto-submit:** Pause briefly after your last element to submit automatically:
@@ -154,7 +155,8 @@ sudo systemctl status pi-morse-trainer.service
 
 ### OLED Display (128×64)
 
-- **`IDLE`:** Shows current mode, WPM, and start hint.
+- **`SLEEP`:** Enter sleep mode after `MORSE_OLED_IDLE_TIMEOUT_S`
+- **`READY`:** Shows current mode, WPM, and start hint.
 - **`PLAY`:** Displays target text, its Morse pattern, and WPM while playing audio.
 - **`SHADOW NOW`:** Displays target text, optional target dit/dah row (controlled by **Show Morse Hint**), live-keyed dit/dah row directly underneath, and retry count.
 - **`OK` / `RETRY`:** Displays `Target:` and `Keyed:` briefly before moving on.
@@ -169,18 +171,18 @@ sudo systemctl status pi-morse-trainer.service
 
 Copy `.env.example` to `.env` for Raspberry Pi defaults. (When unset, `config.py` falls back to `mock` backends so the app can run without Pi hardware.)
 
-| Variable | `.env.example` | Description |
-| :--- | :--- | :--- |
-| `MORSE_AUDIO_BACKEND` | `sounddevice` | Audio backend (`sounddevice`, `alsa`, or `mock`) |
-| `MORSE_DISPLAY_BACKEND` | `ssd1309` | Display backend (`ssd1309`, `noop`, or `mock`) |
-| `MORSE_PADDLE_BACKEND` | `gpio` | Paddle backend (`gpio` or `mock`) |
-| `MORSE_OLED_I2C_BUS` | `1` | I2C bus number for SSD1309 OLED |
-| `MORSE_OLED_I2C_ADDR` | `0x3c` | I2C address for SSD1309 OLED |
-| `MORSE_PADDLE_GPIO_PIN` | `17` | BCM GPIO pin for Tip (Dit / Straight Key) |
-| `MORSE_PADDLE_DAH_GPIO_PIN` | `27` | BCM GPIO pin for Ring (Dah) |
-| `MORSE_PADDLE_DEBOUNCE_MS` | `15` | Software debounce window in milliseconds |
-| `MORSE_ALSA_DEVICE` | `default` | Audio output device name or index |
-| `MORSE_RETRY_DELAY_MS` | `1500` | Pause after `OK`/`RETRY` before next round (ms) |
+| Variable                    | `.env.example` | Description                                      |
+| :-------------------------- | :------------- | :----------------------------------------------- |
+| `MORSE_AUDIO_BACKEND`       | `sounddevice`  | Audio backend (`sounddevice`, `alsa`, or `mock`) |
+| `MORSE_DISPLAY_BACKEND`     | `ssd1309`      | Display backend (`ssd1309`, `noop`, or `mock`)   |
+| `MORSE_PADDLE_BACKEND`      | `gpio`         | Paddle backend (`gpio` or `mock`)                |
+| `MORSE_OLED_I2C_BUS`        | `1`            | I2C bus number for SSD1309 OLED                  |
+| `MORSE_OLED_I2C_ADDR`       | `0x3c`         | I2C address for SSD1309 OLED                     |
+| `MORSE_PADDLE_GPIO_PIN`     | `17`           | BCM GPIO pin for Tip (Dit / Straight Key)        |
+| `MORSE_PADDLE_DAH_GPIO_PIN` | `27`           | BCM GPIO pin for Ring (Dah)                      |
+| `MORSE_PADDLE_DEBOUNCE_MS`  | `15`           | Software debounce window in milliseconds         |
+| `MORSE_ALSA_DEVICE`         | `default`      | Audio output device name or index                |
+| `MORSE_RETRY_DELAY_MS`      | `1500`         | Pause after `OK`/`RETRY` before next round (ms)  |
 
 ## How to Update
 
